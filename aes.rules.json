@@ -14,6 +14,20 @@
       "remove_failed_timeout": 0
     }
   ],
+  "target_rules": [
+    {
+      "event_subject_key": "postral/payment-completed",
+      "target_groups": ["tetakent-lotus"],
+      "delivery_grace": 5,
+      "max_pending": 0,
+      "try_after": 60,
+      "try_count": 20,
+      "consumption_timeout": 0,
+      "on_consumption_timeout": "keep",
+      "remove_successful_timeout": 30,
+      "remove_failed_timeout": 0
+    }
+  ],
   "request_rules": [
     {
       "request_subject_key": {

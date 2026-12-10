@@ -267,13 +267,27 @@ func (op *MessageOperator) PublishEventMessage(msg Message) {
 	}
 }
 
-func (op *MessageOperator) publishRetry(msg Message) {
-	reply := Payload{Command: CtRetryNoTarget, MessageId: msg.id, Subject: msg.targetSubjectName}
+// retryCandidates lists live listeners of the target group, the preferred
+// instance (if connected) first.
+func (op *MessageOperator) retryCandidates(msg Message) []*ConnectedClient {
+	var preferred, others []*ConnectedClient
 	for _, instance := range op.instances {
 		if instance == nil || instance.died || instance.connection == nil ||
 			instance.instanceGroup != msg.targetInstanceGroupName || !instance.IsListening(msg.targetSubjectName) {
 			continue
 		}
+		if msg.targetInstanceName != "" && instance.instanceName == msg.targetInstanceName {
+			preferred = append(preferred, instance)
+		} else {
+			others = append(others, instance)
+		}
+	}
+	return append(preferred, others...)
+}
+
+func (op *MessageOperator) publishRetry(msg Message) {
+	reply := Payload{Command: CtRetryNoTarget, MessageId: msg.id, Subject: msg.targetSubjectName}
+	for _, instance := range op.retryCandidates(msg) {
 		err := instance.queuePayload(Payload{
 			Command: CtEvent, Subject: msg.targetSubjectName, Content: msg.content,
 			MessageId: msg.id, OriginalMessageId: msg.originalMessageId,

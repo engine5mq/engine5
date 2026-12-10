@@ -184,6 +184,25 @@ func (s *Store) find(ctx context.Context, tx *sql.Tx, ev TapEvent) (*entity.AesD
 	return s.load(ctx, tx, id)
 }
 
+// deliveriesOfMessage lists deliveries that have an attempt with this message ID.
+func (s *Store) deliveriesOfMessage(ctx context.Context, tx *sql.Tx, messageID, subject string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT delivery_id FROM aes_attempt WHERE message_id = ? AND subject = ?
+		ORDER BY delivery_id`, messageID, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func saveDelivery(ctx context.Context, tx *sql.Tx, d *entity.AesDelivery, insert bool) error {
 	data, err := json.Marshal(d)
 	if err != nil {
@@ -272,7 +291,7 @@ func deleteDelivery(ctx context.Context, tx *sql.Tx, d *entity.AesDelivery) erro
 			return err
 		}
 		if references == 0 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM aes_event_tap WHERE message_id = ? AND subject = ? AND kind = 'EVENT_RECEIVED'`,
+			if _, err := tx.ExecContext(ctx, `DELETE FROM aes_event_tap WHERE message_id = ? AND subject = ? AND kind IN ('EVENT_RECEIVED', 'EVENT_NO_LISTENER')`,
 				message, d.Subject); err != nil {
 				return err
 			}

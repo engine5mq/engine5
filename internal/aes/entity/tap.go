@@ -39,6 +39,10 @@ type AesDelivery struct {
 	NextActionAt      time.Time `json:"next_action_at"`
 	LastError         string    `json:"last_error"`
 	CompletedAt       time.Time `json:"completed_at"`
+	// TargetInstance is the preferred retry consumer (target rules only).
+	TargetInstance string `json:"target_instance,omitempty"`
+	// RetryDeadline stops starting new retries after it (target rules' max_pending); zero is unlimited.
+	RetryDeadline time.Time `json:"retry_deadline"`
 	// Policy is snapshotted so restarting with different rules does not reset pending work.
 	Policy json.RawMessage `json:"policy"`
 }

@@ -15,12 +15,14 @@ import (
 )
 
 const (
-	StateAwaiting  = "awaiting_result"
-	StatePending   = "retry_pending"
-	StateKept      = "kept"
-	StateDisabled  = "retry_disabled"
-	StateSucceeded = "succeeded"
-	StateExhausted = "exhausted"
+	// StateAwaitingDelivery: a target rule expects the group to receive the event.
+	StateAwaitingDelivery = "awaiting_delivery"
+	StateAwaiting         = "awaiting_result"
+	StatePending          = "retry_pending"
+	StateKept             = "kept"
+	StateDisabled         = "retry_disabled"
+	StateSucceeded        = "succeeded"
+	StateExhausted        = "exhausted"
 )
 
 type RetryMessage struct {
@@ -28,8 +30,12 @@ type RetryMessage struct {
 	OriginalMessageID string
 	Subject           string
 	Group             string
-	Content           string
+	// Instance is the preferred consumer; the broker falls back to the group.
+	Instance string
+	Content  string
 }
+
+const reasonNotDelivered = "event was not delivered to target group"
 
 type Publisher interface {
 	Publish(context.Context, RetryMessage) error
@@ -74,11 +80,95 @@ func fail(d *entity.AesDelivery, p Policy, now time.Time, reason string) {
 		d.State = StateExhausted
 	default:
 		d.State = StatePending
-		d.NextActionAt = after(now, p.TryAfter)
+		scheduleRetry(d, p, now)
 		return
 	}
 	d.CompletedAt = now
 	d.NextActionAt = after(now, p.RemoveFailedTimeout)
+}
+
+// scheduleRetry waits try_after, but never past the retry deadline so an
+// expired delivery becomes terminal on time.
+func scheduleRetry(d *entity.AesDelivery, p Policy, now time.Time) {
+	d.NextActionAt = after(now, p.TryAfter)
+	if !d.RetryDeadline.IsZero() && d.RetryDeadline.Before(d.NextActionAt) {
+		d.NextActionAt = d.RetryDeadline
+	}
+}
+
+func newTargetDelivery(rule *TargetRule, ev TapEvent, group string, now time.Time) (*entity.AesDelivery, error) {
+	policy, err := json.Marshal(rule.Policy)
+	if err != nil {
+		return nil, err
+	}
+	return &entity.AesDelivery{
+		Id:                recordKey(ev.MessageId, ev.Subject, group),
+		OriginalMessageId: ev.MessageId, AttemptMessageId: ev.MessageId,
+		Subject: ev.Subject, Group: group, Content: ev.Content, Policy: policy,
+		TargetInstance: rule.TargetInstance, RetryDeadline: after(now, rule.MaxPending),
+	}, nil
+}
+
+// expectTargets starts tracking every group a target rule requires, before
+// the broker delivers, so offline groups are noticed.
+func (p *Processor) expectTargets(ctx context.Context, tx *sql.Tx, ev TapEvent, now time.Time) error {
+	if ev.MessageId == "" || ev.Subject == "" {
+		return nil
+	}
+	rule := p.rules.MatchTarget(ev.Subject)
+	if rule == nil {
+		return nil
+	}
+	for _, group := range rule.TargetGroups {
+		d, err := newTargetDelivery(rule, ev, group, now)
+		if err != nil {
+			return err
+		}
+		if _, err := p.store.load(ctx, tx, d.Id); err == nil {
+			continue // duplicate EVENT_RECEIVED
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		d.State = StateAwaitingDelivery
+		d.NextActionAt = after(now, rule.DeliveryGrace)
+		if err := addAttempt(ctx, tx, d); err != nil {
+			return err
+		}
+		if err := saveDelivery(ctx, tx, d, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markUndelivered fails expected deliveries at once when the broker reports
+// that nobody listened, instead of waiting for delivery_grace.
+func (p *Processor) markUndelivered(ctx context.Context, tx *sql.Tx, ev TapEvent, now time.Time) error {
+	if ev.MessageId == "" || ev.Subject == "" {
+		return nil
+	}
+	ids, err := p.store.deliveriesOfMessage(ctx, tx, ev.MessageId, ev.Subject)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		d, err := p.store.load(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if d.State != StateAwaitingDelivery || d.AttemptMessageId != ev.MessageId {
+			continue
+		}
+		policy, err := policyOf(d)
+		if err != nil {
+			return err
+		}
+		fail(d, policy, now, reasonNotDelivered)
+		if err := saveDelivery(ctx, tx, d, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *Processor) Handle(ctx context.Context, ev TapEvent, now time.Time) error {
@@ -99,6 +189,16 @@ func (p *Processor) Handle(ctx context.Context, ev TapEvent, now time.Time) erro
 		return fmt.Errorf("save tap event: %w", err)
 	}
 	switch ev.Kind {
+	case "EVENT_RECEIVED":
+		if err := p.expectTargets(ctx, tx, ev, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	case "EVENT_NO_LISTENER":
+		if err := p.markUndelivered(ctx, tx, ev, now); err != nil {
+			return err
+		}
+		return tx.Commit()
 	case "EVENT_DELIVERED", "CONSUMING_SUCCESS", "CONSUMING_ERROR":
 		if ev.MessageId == "" || ev.Subject == "" {
 			return fmt.Errorf("%s missing messageId or subject", ev.Kind)
@@ -116,21 +216,32 @@ func (p *Processor) Handle(ctx context.Context, ev TapEvent, now time.Time) erro
 			slog.Warn("AES event has no tracked delivery", "kind", ev.Kind, "messageId", ev.MessageId, "subject", ev.Subject, "group", ev.Group)
 			return nil
 		}
-		rule := p.rules.Match(ev.Subject, ev.Group, ev.Instance)
-		if rule == nil {
-			return tx.Commit()
+		if target := p.rules.MatchTarget(ev.Subject); target != nil && target.HasGroup(ev.Group) {
+			// EVENT_RECEIVED was missed; the target rule still owns this group.
+			d, err = newTargetDelivery(target, ev, ev.Group, now)
+			if err != nil {
+				return err
+			}
+			d.NextActionAt = after(now, target.ConsumptionTimeout)
+		} else {
+			rule := p.rules.Match(ev.Subject, ev.Group, ev.Instance)
+			if rule == nil {
+				return tx.Commit()
+			}
+			policy, err := json.Marshal(rule.Policy)
+			if err != nil {
+				return err
+			}
+			d = &entity.AesDelivery{
+				Id:                recordKey(ev.MessageId, ev.Subject, ev.Group),
+				OriginalMessageId: ev.MessageId, AttemptMessageId: ev.MessageId,
+				Subject: ev.Subject, Group: ev.Group, Policy: policy,
+				NextActionAt: after(now, rule.ConsumptionTimeout),
+			}
 		}
-		policy, err := json.Marshal(rule.Policy)
-		if err != nil {
-			return err
-		}
-		d = &entity.AesDelivery{
-			Id:                recordKey(ev.MessageId, ev.Subject, ev.Group),
-			OriginalMessageId: ev.MessageId, AttemptMessageId: ev.MessageId,
-			Subject: ev.Subject, Group: ev.Group, Instance: ev.Instance,
-			Content: ev.Content, State: StateAwaiting, Policy: policy,
-			NextActionAt: after(now, rule.ConsumptionTimeout),
-		}
+		d.Instance = ev.Instance
+		d.Content = ev.Content
+		d.State = StateAwaiting
 		insert = true
 		if err := addAttempt(ctx, tx, d); err != nil {
 			return err
@@ -144,7 +255,17 @@ func (p *Processor) Handle(ctx context.Context, ev TapEvent, now time.Time) erro
 	}
 	switch ev.Kind {
 	case "EVENT_DELIVERED":
-		if !insert && d.State == StateAwaiting && d.AttemptMessageId == ev.MessageId {
+		if insert || d.AttemptMessageId != ev.MessageId {
+			break
+		}
+		switch {
+		case d.State == StateAwaitingDelivery, d.State == StatePending && d.LastError == reasonNotDelivered:
+			// The expected group received it (possibly after delivery_grace): wait for its result.
+			d.State = StateAwaiting
+			d.Instance = ev.Instance
+			d.LastError = ""
+			d.NextActionAt = after(now, policy.ConsumptionTimeout)
+		case d.State == StateAwaiting:
 			d.Instance = ev.Instance
 			// Retries start their consumption clock when actually delivered.
 			if ev.MessageId != d.OriginalMessageId {
@@ -159,7 +280,8 @@ func (p *Processor) Handle(ctx context.Context, ev TapEvent, now time.Time) erro
 			d.LastError = ""
 		}
 	case "CONSUMING_ERROR":
-		if d.AttemptMessageId == ev.MessageId && (d.State == StateAwaiting || d.State == StateKept) {
+		if d.AttemptMessageId == ev.MessageId &&
+			(d.State == StateAwaiting || d.State == StateKept || d.State == StateAwaitingDelivery) {
 			reason := ev.Err
 			if reason == "" {
 				reason = ev.Msg
@@ -217,6 +339,8 @@ func (p *Processor) reserve(ctx context.Context, id string, now time.Time) (*ent
 			return nil, err
 		}
 		return nil, tx.Commit()
+	case StateAwaitingDelivery:
+		fail(d, policy, now, reasonNotDelivered)
 	case StateAwaiting:
 		switch policy.OnConsumptionTimeout {
 		case "keep":
@@ -236,6 +360,13 @@ func (p *Processor) reserve(ctx context.Context, id string, now time.Time) (*ent
 	case StatePending:
 		if policy.TryAfter == 0 || (policy.TryCount > 0 && d.RetryCount >= policy.TryCount) {
 			fail(d, policy, now, d.LastError)
+			break
+		}
+		if !d.RetryDeadline.IsZero() && !now.Before(d.RetryDeadline) {
+			d.State = StateExhausted
+			d.LastError = "max_pending exceeded: " + d.LastError
+			d.CompletedAt = now
+			d.NextActionAt = after(now, policy.RemoveFailedTimeout)
 			break
 		}
 		d.RetryCount++
@@ -268,7 +399,7 @@ func (p *Processor) processDue(ctx context.Context, id string, now time.Time) er
 	}
 	err = p.publisher.Publish(ctx, RetryMessage{
 		MessageID: d.AttemptMessageId, OriginalMessageID: d.OriginalMessageId,
-		Subject: d.Subject, Group: d.Group, Content: d.Content,
+		Subject: d.Subject, Group: d.Group, Instance: d.TargetInstance, Content: d.Content,
 	})
 	if err == nil {
 		return nil
@@ -303,7 +434,7 @@ func (p *Processor) processDue(ctx context.Context, id string, now time.Time) er
 	current.RetryCount--
 	current.State = StatePending
 	current.LastError = err.Error()
-	current.NextActionAt = after(now, policy.TryAfter)
+	scheduleRetry(current, policy, now)
 	if txErr := saveDelivery(ctx, tx, current, false); txErr != nil {
 		return txErr
 	}

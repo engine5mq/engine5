@@ -75,6 +75,67 @@ yapılandırılmış timeout beklenir. Başarıda limit dolmasa bile retry durur
 başarılı saklama süresi başlar. Bekleyen/sınırsız retry kayıtları başarısız
 saklama süresi doldu diye silinmez.
 
+## Hedef grup kuralları (`target_rules`)
+
+`rules` yalnızca event bir tüketiciye **teslim edildikten** sonra takip başlatır.
+Tüketici grubu kapalıysa (ör. ödeme anında Lotus çökmüşse) `EVENT_DELIVERED`
+gelmez ve kaçırılan teslimat fark edilmez. Event'i başka bir grup dinliyorsa
+broker `EVENT_NO_LISTENER` da göndermez. `target_rules`, event'i **mutlaka
+alması gereken** grupları tanımlar:
+
+```json
+{
+  "rules": [],
+  "target_rules": [
+    {
+      "event_subject_key": { "regex": "^postral/payment" },
+      "target_groups": ["tetakent-postral-lotus"],
+      "target_instance": "lotus-1",
+      "delivery_grace": 5,
+      "max_pending": 86400,
+      "try_after": 60,
+      "try_count": 20,
+      "consumption_timeout": 120,
+      "on_consumption_timeout": "try"
+    }
+  ]
+}
+```
+
+| Alan | Varsayılan | Anlamı |
+|---|---|---|
+| `event_subject_key` | Zorunlu | `rules` ile aynı: birebir subject veya `{"regex":"..."}` |
+| `target_groups` | Zorunlu | Event'i alması gereken grupların **birebir** adları (regex değil); her grup ayrı takip edilir |
+| `target_instance` | Boş | Retry'larda tercih edilen instance; bağlı değilse gruptaki herhangi bir dinleyici kullanılır. Tek hedef grup gerektirir |
+| `delivery_grace` | `5` | Broker event'i aldıktan sonra gruba teslimatın beklenme süresi, saniye; en az `1` |
+| `max_pending` | `0` | İlk alınıştan itibaren yeni retry başlatılabilecek süre, saniye; dolunca kayıt `exhausted` olur. `0`: sınırsız |
+
+`try_after`, `try_count`, `consumption_timeout`, `on_consumption_timeout`,
+`remove_successful_timeout` ve `remove_failed_timeout` alanları `rules` ile
+aynı anlam ve varsayılanlara sahiptir. Grup/instance regex filtreleri yoktur.
+
+Akış:
+
+1. `EVENT_RECEIVED`: ilk eşleşen hedef kuralı, her hedef grup için
+   `awaiting_delivery` durumunda bir kayıt açar; body bu logdan alınır.
+2. Gruba `EVENT_DELIVERED` gelirse kayıt `awaiting_result` olur ve normal
+   tüketim akışı (timeout, `CONSUMING_ERROR`, retry) uygulanır.
+3. `delivery_grace` dolarsa veya `EVENT_NO_LISTENER` gelirse teslimat hatası
+   sayılır ve `try_after` sonra `RETRY_EVENT` hedef gruba gönderilir.
+4. Grup hâlâ kapalıysa broker `RETRY_NO_TARGET` döner; bu `try_count`
+   tüketmez. Kapalı kalma süresini `max_pending` ile sınırlayın.
+
+Hedef kuralı kendi gruplarının sahibidir: bu gruplar için `rules` listesine
+bakılmaz; diğer gruplar `rules` ile takip edilmeye devam eder. `EVENT_RECEIVED`
+logu kaçırılsa bile gruba gelen `EVENT_DELIVERED` hedef kuralıyla takip edilir.
+`target_instance` yalnızca retry'ları etkiler; ilk dağıtımı broker yapar.
+Sabit bir instance hedeflemek için client'ın tekil bir `instanceId` ile
+bağlanması gerekir; çakışan isimler broker tarafından yeniden adlandırılır.
+
+Tap kaybı veya `delivery_grace` süresinden uzun broker gecikmesi, teslim edilmiş
+bir event'in tekrar gönderilmesine yol açabilir. Tüketicide `originalMessageId`
+bazlı idempotency zorunlu kabul edilmelidir.
+
 ## Request/response loglarının saklanması
 
 Event kurallarından bağımsız, isteğe bağlı bir `request_rules` listesi kullanılır:
@@ -164,7 +225,9 @@ başlatın: eksik tablolar (`aes_request`) oluşturulur, `aes_event_tap` tablosu
 
 AES `RETRY_EVENT` gönderir. Broker yalnızca hata veren gruptan, subject'i
 dinleyen tek aktif tüketiciye normal `EVENT` teslim eder. İlk tüketiciye bağlı
-kalınmaz; aynı gruptaki başka bir instance kullanılabilir. Normal `EVENT`
+kalınmaz; aynı gruptaki başka bir instance kullanılabilir. `target_rules`
+`target_instance` verdiyse `RETRY_EVENT` `instanceId` taşır; broker o instance
+bağlıysa onu, değilse gruptaki başka bir dinleyiciyi seçer. Normal `EVENT`
 yayınının tüm gruplara dağıtım davranışı değişmez.
 
 Her retry yeni `messageId` taşır; `originalMessageId` ilk mesajı belirtir.
@@ -199,7 +262,7 @@ SIGINT/SIGTERM scheduler'ı durdurur, tap bağlantısını kapatır ve DB'yi bı
 ## JSON Schema ve örnek manifest
 
 - [Aktif manifest](../../aes.rules.json): AES'in varsayılan olarak okuduğu dosya.
-- [Örnek manifest](../../aes.rules.example.json): üç event ve iki request politikası gösterir;
+- [Örnek manifest](../../aes.rules.example.json): üç event, bir hedef grup ve iki request politikası gösterir;
   otomatik olarak etkinleştirilmez.
 - [JSON Schema](../../aes.rules.schema.json): alan tiplerini, zorunlu alanları,
   enum seçeneklerini, varsayılanları ve sayısal sınırları tanımlar.
@@ -232,8 +295,12 @@ duyarlıdır; örneğin `ON_CONSUMTATION_TIMEOUT` yerine
 3. `temporary.notification`: retry yapmaz. 600 saniyede sonuç gelmezse kayıt ve
    ilişkili logları siler; başarılı kayıtları 60 saniye saklar. Diğer alanlarda
    varsayılanlar uygulanır.
-4. Request `audit/payment-details`: request/response loglarını 1 gün saklar.
-5. Request `^audit/permanent/`: eşleşen request/response loglarını süresiz saklar.
+4. Hedef `^payment\\.completed$`: `billing` grubunun bu event'i almasını
+   bekler. 5 saniyede teslim edilmezse 60 saniye arayla, tercihen `billing-1`
+   instance'ına, en fazla 20 retry yapar. 1 gün boyunca teslim edilemezse
+   denemeyi bırakır; terminal hataları 7 gün saklar.
+5. Request `audit/payment-details`: request/response loglarını 1 gün saklar.
+6. Request `^audit/permanent/`: eşleşen request/response loglarını süresiz saklar.
    Diğer request'ler kaydedilmez.
 
 Denemek için örnekten ihtiyacınız olan kuralları aktif manifestin `rules`

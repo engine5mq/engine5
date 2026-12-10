@@ -12,6 +12,12 @@
       "default": [],
       "items": { "$ref": "#/definitions/rule" }
     },
+    "target_rules": {
+      "type": "array",
+      "description": "Consumer groups that must receive matching events. Tracking starts when the broker receives the event, so a group that is offline (never delivered) is retried. A target rule owns its groups; other groups still use 'rules'.",
+      "default": [],
+      "items": { "$ref": "#/definitions/targetRule" }
+    },
     "request_rules": {
       "type": "array",
       "description": "Opt-in request/response log retention by request subject. Omitted or empty: new requests are not saved. No retries.",
@@ -64,6 +70,44 @@
           "description": "Retention seconds from the first observed request log, whether or not a response arrives. 0 keeps the request logs indefinitely.",
           "default": 3600
         }
+      }
+    },
+    "targetRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_subject_key", "target_groups"],
+      "properties": {
+        "event_subject_key": { "$ref": "#/definitions/rule/properties/event_subject_key" },
+        "target_groups": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Exact consumer group names (not regex) that must receive the event. Each group is tracked and retried separately."
+        },
+        "target_instance": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Preferred instance for retries. If it is not connected, the broker uses any listening instance of the group. Requires exactly one target group. The original delivery is not affected."
+        },
+        "delivery_grace": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036,
+          "description": "Seconds to wait for EVENT_DELIVERED to the group after the broker receives the event. EVENT_NO_LISTENER fails the delivery immediately.",
+          "default": 5
+        },
+        "max_pending": {
+          "allOf": [{ "$ref": "#/definitions/seconds" }],
+          "description": "Seconds from the first receipt after which no new retry starts and the record becomes exhausted. Bounds retries while the target is offline (RETRY_NO_TARGET does not consume try_count). 0 is unlimited.",
+          "default": 0
+        },
+        "try_after": { "$ref": "#/definitions/rule/properties/try_after" },
+        "try_count": { "$ref": "#/definitions/rule/properties/try_count" },
+        "consumption_timeout": { "$ref": "#/definitions/rule/properties/consumption_timeout" },
+        "on_consumption_timeout": { "$ref": "#/definitions/rule/properties/on_consumption_timeout" },
+        "remove_successful_timeout": { "$ref": "#/definitions/rule/properties/remove_successful_timeout" },
+        "remove_failed_timeout": { "$ref": "#/definitions/rule/properties/remove_failed_timeout" }
       }
     },
     "rule": {

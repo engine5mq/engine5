@@ -11,11 +11,13 @@ type Message struct {
 	id                      string
 	targetSubjectName       string
 	targetInstanceGroupName string
-	commandType             string
-	ResponseOfMessageId     string
-	isError                 bool
-	originalMessageId       string
-	retrySender             *ConnectedClient
+	// targetInstanceName is the preferred consumer of a RETRY_EVENT.
+	targetInstanceName  string
+	commandType         string
+	ResponseOfMessageId string
+	isError             bool
+	originalMessageId   string
+	retrySender         *ConnectedClient
 }
 
 func MessageFromPayload(pl Payload) Message {
@@ -25,6 +27,7 @@ func MessageFromPayload(pl Payload) Message {
 		id:                      pl.MessageId,
 		targetSubjectName:       pl.Subject,
 		targetInstanceGroupName: pl.InstanceGroup,
+		targetInstanceName:      pl.InstanceId,
 		commandType:             pl.Command,
 		ResponseOfMessageId:     pl.ResponseOfMessageId,
 		isError:                 pl.IsError,

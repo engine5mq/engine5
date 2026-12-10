@@ -109,13 +109,78 @@ retention. Pending or unlimited retries are not removed by failed retention.
 3. `temporary.notification`: never retries. Removes records with no result
    after 600 seconds, retaining successful records for 60 seconds. Omitted
    fields use their defaults.
-4. Request `audit/payment-details`: retains request/response logs for one day.
-5. Request `^audit/permanent/`: retains matching request/response logs indefinitely.
+4. Target `^payment\\.completed$`: expects group `billing` to receive the
+   event. If not delivered within 5 seconds, retries every 60 seconds, preferably
+   to instance `billing-1`, up to 20 times. Stops retrying after one day without
+   delivery; retains terminal failures for 7 days.
+5. Request `audit/payment-details`: retains request/response logs for one day.
+6. Request `^audit/permanent/`: retains matching request/response logs indefinitely.
    Other requests are not saved.
 
 Copy the desired rules into the active manifest, or set
 `E5_AES_RULES_FILE=aes.rules.example.json` and restart AES. The latter enables
 **all** example rules, including the destructive `remove` policy.
+
+## Target group rules (`target_rules`)
+
+`rules` starts tracking only after an event is **delivered** to a consumer. If
+the consumer group is offline (e.g. Lotus crashed during a payment), no
+`EVENT_DELIVERED` arrives and the missed delivery goes unnoticed. If another
+group listens to the event, the broker does not emit `EVENT_NO_LISTENER`
+either. `target_rules` declares groups that **must** receive an event:
+
+```json
+{
+  "rules": [],
+  "target_rules": [
+    {
+      "event_subject_key": { "regex": "^postral/payment" },
+      "target_groups": ["tetakent-postral-lotus"],
+      "target_instance": "lotus-1",
+      "delivery_grace": 5,
+      "max_pending": 86400,
+      "try_after": 60,
+      "try_count": 20,
+      "consumption_timeout": 120,
+      "on_consumption_timeout": "try"
+    }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `event_subject_key` | Required | As in `rules`: exact subject or `{"regex":"..."}` |
+| `target_groups` | Required | **Exact** names (not regex) of groups that must receive the event; each group is tracked separately |
+| `target_instance` | Empty | Preferred instance for retries; if not connected, any listener in the group is used. Requires a single target group |
+| `delivery_grace` | `5` | Seconds to wait for delivery to the group after the broker receives the event; at least `1` |
+| `max_pending` | `0` | Seconds from first receipt during which new retries may start; afterwards the record is `exhausted`. `0`: unlimited |
+
+`try_after`, `try_count`, `consumption_timeout`, `on_consumption_timeout`,
+`remove_successful_timeout` and `remove_failed_timeout` have the same meaning
+and defaults as in `rules`. There are no group/instance regex filters.
+
+Flow:
+
+1. `EVENT_RECEIVED`: the first matching target rule opens an
+   `awaiting_delivery` record for each target group; the body comes from this log.
+2. `EVENT_DELIVERED` to the group moves the record to `awaiting_result`, and the
+   normal consumption flow (timeout, `CONSUMING_ERROR`, retry) applies.
+3. When `delivery_grace` expires or `EVENT_NO_LISTENER` arrives, the delivery
+   counts as failed and `RETRY_EVENT` is sent to the group after `try_after`.
+4. While the group is still offline the broker answers `RETRY_NO_TARGET`, which
+   does not consume `try_count`. Bound the offline period with `max_pending`.
+
+A target rule owns its groups: `rules` is not consulted for them, while other
+groups are still tracked by `rules`. Even if the `EVENT_RECEIVED` log is lost,
+`EVENT_DELIVERED` to the group is tracked by the target rule.
+`target_instance` only affects retries; the broker performs the initial
+dispatch. Pinning an instance requires the client to connect with a unique
+`instanceId`; the broker renames duplicate names.
+
+A lost tap event or a broker delay longer than `delivery_grace` can resend an
+event that was already delivered. Treat `originalMessageId`-based idempotency
+in consumers as mandatory.
 
 ## Request/response log retention
 
@@ -209,7 +274,9 @@ version is updated to `2`.
 AES sends `RETRY_EVENT` to the broker. The broker delivers a normal `EVENT`
 to exactly one active listener in the failed group. This may be a different
 instance from the original consumer. Rule name filters select the initial
-delivery; they do not pin retries to that instance. Normal `EVENT` broadcasts
+delivery; they do not pin retries to that instance. When a `target_rules`
+entry sets `target_instance`, `RETRY_EVENT` carries `instanceId`; the broker
+prefers that instance if connected, otherwise another listener in the group. Normal `EVENT` broadcasts
 still reach all listening groups.
 
 Each retry has a new `messageId`; `originalMessageId` identifies the original

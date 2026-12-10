@@ -149,3 +149,29 @@ func TestTapBodyUnmaskedAndConsoleBodyMasked(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryPrefersTargetInstanceThenFallsBack(t *testing.T) {
+	first := retryTestClient(t, "lotus")
+	preferred := retryTestClient(t, "lotus")
+	preferred.instanceName = "lotus-preferred"
+	sender := retryTestClient(t, "aes")
+	op := &MessageOperator{instances: []*ConnectedClient{first, preferred},
+		exhaust: &Exhaust{queue: make(chan ExhaustEvent, 10)}}
+	msg := MessageFromPayload(Payload{Command: CtRetryEvent, MessageId: "attempt", OriginalMessageId: "original",
+		Subject: "orders", InstanceGroup: "lotus", InstanceId: "lotus-preferred"})
+	msg.retrySender = sender
+	op.PublishEventMessage(msg)
+	if len(preferred.writeQueue) != 1 || len(first.writeQueue) != 0 {
+		t.Fatal("retry did not prefer target instance")
+	}
+	queuedPayload(t, sender)
+
+	op.instances = []*ConnectedClient{first}
+	op.PublishEventMessage(msg)
+	if len(first.writeQueue) != 1 {
+		t.Fatal("retry did not fall back to the group")
+	}
+	if reply := queuedPayload(t, sender); reply.Command != CtRetryAccepted {
+		t.Fatalf("fallback not accepted: %+v", reply)
+	}
+}

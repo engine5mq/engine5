@@ -67,7 +67,39 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 
 type Rules struct {
 	Rules        []Rule        `json:"rules"`
+	TargetRules  []TargetRule  `json:"target_rules"`
 	RequestRules []RequestRule `json:"request_rules"`
+}
+
+// TargetRule declares consumer groups that must receive an event. Unlike Rule,
+// it starts tracking when the broker receives the event, so a group that is
+// offline (no EVENT_DELIVERED) is still retried.
+type TargetRule struct {
+	EventSubjectKey SubjectKey `json:"event_subject_key"`
+	TargetGroups    []string   `json:"target_groups"`
+	// TargetInstance is preferred for retries; the broker falls back to any
+	// listening instance of the group when it is not connected.
+	TargetInstance string `json:"target_instance"`
+	DeliveryGrace  int64  `json:"delivery_grace"`
+	// MaxPending bounds, from the first receipt, when a new retry may start; 0 is unlimited.
+	MaxPending int64 `json:"max_pending"`
+	Policy
+	subject *regexp.Regexp
+}
+
+func (r *TargetRule) UnmarshalJSON(data []byte) error {
+	type plain TargetRule
+	value := plain{
+		DeliveryGrace: 5,
+		Policy:        Policy{RemoveSuccessfulTimeout: 3600, OnConsumptionTimeout: "keep"},
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	*r = TargetRule(value)
+	return nil
 }
 
 type RequestRule struct {
@@ -113,6 +145,11 @@ func ReadRules(reader io.Reader) (*Rules, error) {
 			return nil, fmt.Errorf("AES rule %d: %w", i+1, err)
 		}
 	}
+	for i := range rules.TargetRules {
+		if err := rules.TargetRules[i].compile(); err != nil {
+			return nil, fmt.Errorf("AES target rule %d: %w", i+1, err)
+		}
+	}
 	for i := range rules.RequestRules {
 		r := &rules.RequestRules[i]
 		var err error
@@ -144,6 +181,39 @@ func validateSeconds(seconds int64) error {
 	return nil
 }
 
+func (r *TargetRule) compile() error {
+	var err error
+	r.subject, err = compileSubject(r.EventSubjectKey)
+	if err != nil {
+		return fmt.Errorf("event_subject_key: %w", err)
+	}
+	if len(r.TargetGroups) == 0 {
+		return fmt.Errorf("target_groups must list at least one group")
+	}
+	seen := make(map[string]bool, len(r.TargetGroups))
+	for _, group := range r.TargetGroups {
+		if group == "" {
+			return fmt.Errorf("target_groups must not contain an empty group")
+		}
+		if seen[group] {
+			return fmt.Errorf("target_groups contains %q more than once", group)
+		}
+		seen[group] = true
+	}
+	if r.TargetInstance != "" && len(r.TargetGroups) != 1 {
+		return fmt.Errorf("target_instance requires exactly one target group")
+	}
+	if r.DeliveryGrace < 1 {
+		return fmt.Errorf("delivery_grace must be at least 1 second")
+	}
+	for _, seconds := range []int64{r.DeliveryGrace, r.MaxPending} {
+		if err := validateSeconds(seconds); err != nil {
+			return err
+		}
+	}
+	return r.Policy.validate()
+}
+
 func (r *Rule) compile() error {
 	var err error
 	r.subject, err = compileSubject(r.EventSubjectKey)
@@ -169,17 +239,21 @@ func (r *Rule) compile() error {
 			return fmt.Errorf("%s regex: %w", field.name, err)
 		}
 	}
+	return r.Policy.validate()
+}
+
+func (p Policy) validate() error {
 	for _, seconds := range []int64{
-		r.TryAfter, r.RemoveSuccessfulTimeout, r.RemoveFailedTimeout, r.ConsumptionTimeout,
+		p.TryAfter, p.RemoveSuccessfulTimeout, p.RemoveFailedTimeout, p.ConsumptionTimeout,
 	} {
 		if err := validateSeconds(seconds); err != nil {
 			return err
 		}
 	}
-	if r.TryCount < 0 {
+	if p.TryCount < 0 {
 		return fmt.Errorf("try_count must be non-negative")
 	}
-	switch r.OnConsumptionTimeout {
+	switch p.OnConsumptionTimeout {
 	case "keep", "try", "remove":
 		return nil
 	default:
@@ -203,6 +277,27 @@ func matchesSubject(key SubjectKey, pattern *regexp.Regexp, subject string) bool
 		return pattern.MatchString(subject)
 	}
 	return subject == key.Exact
+}
+
+// MatchTarget returns the first target rule for subject.
+func (rules *Rules) MatchTarget(subject string) *TargetRule {
+	for i := range rules.TargetRules {
+		r := &rules.TargetRules[i]
+		if matchesSubject(r.EventSubjectKey, r.subject, subject) {
+			return r
+		}
+	}
+	return nil
+}
+
+// HasGroup reports whether group is one of the rule's targets.
+func (r *TargetRule) HasGroup(group string) bool {
+	for _, target := range r.TargetGroups {
+		if target == group {
+			return true
+		}
+	}
+	return false
 }
 
 func (rules *Rules) MatchRequest(subject string) *RequestRule {

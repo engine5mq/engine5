@@ -79,7 +79,7 @@ func (p *BrokerPublisher) Publish(ctx context.Context, message RetryMessage) (re
 	if err := writePayload(conn, server.Payload{
 		Command: server.CtRetryEvent, MessageId: message.MessageID,
 		OriginalMessageId: message.OriginalMessageID, Subject: message.Subject,
-		InstanceGroup: message.Group, Content: message.Content,
+		InstanceGroup: message.Group, InstanceId: message.Instance, Content: message.Content,
 	}); err != nil {
 		return err
 	}
