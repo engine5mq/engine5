@@ -2,6 +2,7 @@ package aes
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -170,5 +171,30 @@ func TestTargetRulesValidation(t *testing.T) {
 	if r == nil || r.DeliveryGrace != 5 || r.MaxPending != 0 || r.RemoveSuccessfulTimeout != 3600 ||
 		r.OnConsumptionTimeout != "keep" || rules.MatchTarget("y") != nil {
 		t.Fatalf("incorrect target defaults: %+v", r)
+	}
+}
+
+func TestRejectedRetriesDoNotAccumulateAttempts(t *testing.T) {
+	f := newTargetFixture(t, `,"try_after":10`)
+	f.received("original")
+	f.tap(TapEvent{Kind: "EVENT_NO_LISTENER", MessageId: "original"})
+	f.publisher.err = ErrNoTarget
+	for i := 0; i < 5; i++ {
+		f.tick(10)
+	}
+	if len(f.publisher.messages) != 5 || f.count("aes_attempt") != 1 {
+		t.Fatalf("rejected retries kept mappings: %d retries, %d attempts",
+			len(f.publisher.messages), f.count("aes_attempt"))
+	}
+	// An ambiguous failure may have reached the consumer: its mapping stays.
+	f.publisher.err = errors.New("connection reset after write")
+	f.tick(10)
+	last := f.publisher.messages[len(f.publisher.messages)-1]
+	if f.count("aes_attempt") != 2 {
+		t.Fatalf("ambiguous attempt mapping removed: %d attempts", f.count("aes_attempt"))
+	}
+	f.tap(TapEvent{Kind: "CONSUMING_SUCCESS", MessageId: last.MessageID, Group: lotus, Instance: "lotus-1"})
+	if f.state("original") != StateSucceeded {
+		t.Fatal("result of ambiguous attempt not correlated")
 	}
 }

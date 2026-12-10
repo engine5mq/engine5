@@ -431,6 +431,10 @@ func (p *Processor) processDue(ctx context.Context, id string, now time.Time) er
 	if txErr != nil {
 		return txErr
 	}
+	// The rejected attempt reached no consumer, so its mapping is never needed.
+	if txErr := removeAttempt(ctx, tx, current); txErr != nil {
+		return txErr
+	}
 	current.RetryCount--
 	current.State = StatePending
 	current.LastError = err.Error()

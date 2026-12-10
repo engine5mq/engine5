@@ -229,6 +229,13 @@ func addAttempt(ctx context.Context, tx *sql.Tx, d *entity.AesDelivery) error {
 	return err
 }
 
+// removeAttempt deletes the mapping of the delivery's current attempt.
+func removeAttempt(ctx context.Context, tx *sql.Tx, d *entity.AesDelivery) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM aes_attempt WHERE id = ?`,
+		recordKey(d.AttemptMessageId, d.Subject, d.Group))
+	return err
+}
+
 func insertTap(ctx context.Context, tx *sql.Tx, ev TapEvent) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO aes_event_tap
 		(id, time, level, kind, instance, instance_group, subject, message_id, remote, content, err, msg, is_error)
