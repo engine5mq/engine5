@@ -31,6 +31,7 @@ Güncel kaynak kod için geçerlidir. `0.0.19-alpha` ve önceki imajlarda ayrıc
 şu sorunlar vardır; sonraki sürümde düzelecektir:
 
 - `MAX_CONNECTIONS` etkisizdir.
+- Docker healthcheck'i çalışmaz, container `unhealthy` görünür.
 - Cevaplanmayan bir istek, bir CPU çekirdeğini sürekli meşgul eder.
 - Kimlik doğrulaması başarısız olan bağlantı kapanmaz, askıda kalır.
 - Aynı `InstanceId` ile bağlanan iki client'tan biri kapanınca diğeri de mesaj
@@ -38,7 +39,6 @@ Güncel kaynak kod için geçerlidir. `0.0.19-alpha` ve önceki imajlarda ayrıc
 
 | Kısıt | Etkisi | Öneri |
 |---|---|---|
-| Healthcheck çalışmaz | `--health-check` parametresi kodda yok; komut ikinci bir broker başlatmayı dener ve hata verir. Container `unhealthy` görünür | Healthcheck'i kapatın veya TCP port kontrolü kullanın |
 | `CONNECT_ERROR` client'a ulaşmaz | Reddedilen client nedenini öğrenemez, bağlantı cevapsız kapanır | Broker logunda `AUTH_REJECTED` arayın |
 | Mesajlar kalıcı değildir | Broker kapanınca veya dinleyici yoksa mesaj kaybolur | Önemli event'ler için [AES](../../aes/tr/README.md) kullanın |
 | Yavaş client mesaj kaybedebilir | Client başına gönderim kuyruğu 100 mesajdır; doluysa yeni mesaj düşer. Exhaust'ta yine de `EVENT_DELIVERED` görünür | `INTERNAL_ERROR` ve `write queue full` loglarını izleyin |

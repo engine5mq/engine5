@@ -40,10 +40,12 @@ services:
 The container runs as the non-root user `engine5user`, which must be able to
 read the certificate and key files.
 
-The image's healthcheck does not currently work and marks the container
-`unhealthy`. In Compose you can turn it off with
-`healthcheck: { disable: true }`. See
-[known limitations](./troubleshooting.md#known-limitations).
+The image's healthcheck runs `/engine5 --health-check` every 30 seconds, which
+opens and closes a TCP connection to the broker port. These checks appear in the
+exhaust as `CLIENT_CONNECTING` and `CLIENT_CLOSING`, and AES records them.
+
+In images up to `0.0.19-alpha` the healthcheck does not work and marks the
+container `unhealthy`; turn it off with `healthcheck: { disable: true }`.
 
 ### `docker-compose.secure.yml`
 

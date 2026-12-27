@@ -31,6 +31,7 @@ These apply to the current source code. Images up to and including
 `0.0.19-alpha` also have these problems, fixed in the next version:
 
 - `MAX_CONNECTIONS` has no effect.
+- The Docker healthcheck does not work; the container appears `unhealthy`.
 - An unanswered request keeps one CPU core busy.
 - A connection that fails authentication hangs instead of closing.
 - When one of two clients sharing an `InstanceId` closes, the other stops
@@ -38,7 +39,6 @@ These apply to the current source code. Images up to and including
 
 | Limitation | Effect | Recommendation |
 |---|---|---|
-| Healthcheck does not work | The code has no `--health-check` option; the command tries to start a second broker and fails. The container appears `unhealthy` | Disable the healthcheck or use a TCP port check |
 | `CONNECT_ERROR` does not reach the client | A rejected client is not told why; the connection closes without a reply | Look for `AUTH_REJECTED` in the broker log |
 | Messages are not persistent | Messages are lost when the broker stops or nobody listens | Use [AES](../../aes/en/README.md) for important events |
 | A slow client may lose messages | Each client has a send queue of 100 messages; when full, new ones are dropped. The exhaust still shows `EVENT_DELIVERED` | Watch for `INTERNAL_ERROR` and `write queue full` in the logs |

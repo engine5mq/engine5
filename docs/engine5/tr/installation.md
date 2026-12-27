@@ -40,9 +40,12 @@ services:
 Container root olmayan `engine5user` ile çalışır; bu kullanıcının sertifika ve
 anahtar dosyalarını okuyabilmesi gerekir.
 
-İmajdaki healthcheck şu anda çalışmaz ve container'ı `unhealthy` gösterir.
-Compose'da `healthcheck: { disable: true }` ile kapatabilirsiniz. Ayrıntı:
-[bilinen kısıtlar](./troubleshooting.md#bilinen-kısıtlar).
+İmajdaki healthcheck 30 saniyede bir `/engine5 --health-check` çalıştırır ve
+broker portuna TCP bağlantısı açıp kapatır. Bu kontroller exhaust'ta
+`CLIENT_CONNECTING` ve `CLIENT_CLOSING` olarak görünür, AES de bunları kaydeder.
+
+`0.0.19-alpha` ve önceki imajlarda healthcheck çalışmaz ve container'ı
+`unhealthy` gösterir; `healthcheck: { disable: true }` ile kapatabilirsiniz.
 
 ### `docker-compose.secure.yml`
 
