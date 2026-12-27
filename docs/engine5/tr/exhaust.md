@@ -1,5 +1,7 @@
 # Engine5 Egzoz Çıkışı (Exhaust / Log)
 
+[English](../en/exhaust.md) · [Engine5](./README.md)
+
 Bu doküman, Engine5'in **egzoz çıkışı** özelliğini açıklar. Egzoz çıkışı,
 sunucu içindeki olayları (event geldi, şu client'a iletildi, şuna iletilemedi,
 parse hatası, bağlantı açıldı/kapandı vb.) hem konsola hem de dışarıdaki bir
@@ -39,7 +41,7 @@ E5_EXHAUST_INCLUDE_CONTENT=true
 ```
 
 Tap bağlı istemcilere orijinal body'yi gönderir; bu değişken tap'ı etkilemez.
-AES retry ve saklama ayarları için [AES dokümanına](./4%20-%20aes.md) bakın.
+AES retry ve saklama ayarları için [AES dokümanına](../../aes/tr/README.md) bakın.
 
 ---
 
@@ -69,6 +71,7 @@ go run ./cmd/engine5
   anahtarı göndermek zorundadır. Anahtar sabit-zamanlı karşılaştırma ile
   doğrulanır; yanlışsa bağlantı kapatılır.
 - Tap portu, ana sunucu ile aynı TLS sertifikası üzerinden şifrelenebilir.
+  `ENABLE_TLS=false` ise `E5_EXHAUST_TLS=true` verilse bile tap düz TCP kalır.
 - Yavaş tüketici koruması: her dinleyicinin kendi tamponu vardır. Tampon
   dolarsa o dinleyici için olaylar düşürülür; bu durum mesaj broker'ın
   performansını etkilemez.
@@ -90,10 +93,12 @@ Her olay tek satır JSON'dur. Alanlar:
 	"messageId": "abc-123",
 	"remote": "10.0.0.5:5567",
 	"content": "{\"userId\":42}",
-	"err": "",
 	"msg": "Event delivered to client"
 }
 ```
+
+Boş alanlar yazılmaz. Hata varsa `err`, AES'in tekrar gönderdiği event'lerde
+`originalMessageId` alanı eklenir.
 
 `RESPONSE_RECEIVED` / `RESPONSE_DELIVERED` olaylarında, yanıt `isError=true`
 ile gönderildiyse olaya `"isError": true` alanı eklenir (false ise alan yazılmaz).
@@ -106,7 +111,7 @@ ile gönderildiyse olaya `"isError": true` alanı eklenir (false ise alan yazıl
 | `CLIENT_CONNECTING` | Yeni bağlantı geldi |
 | `CLIENT_CONNECTED` | Client bağlandı |
 | `CLIENT_CLOSING` / `CLIENT_CLOSED` | Bağlantı kapanıyor / kapandı |
-| `CLIENT_RENAMED` | Çakışan instance adı yeniden adlandırıldı |
+| `CLIENT_RENAMED` | Henüz `CONNECT` göndermemiş bağlantıya geçici ad verildi. Aynı `InstanceId` ile bağlananları **ayırmaz** |
 | `AUTH_OK` / `AUTH_REJECTED` | Kimlik doğrulama sonucu |
 | `CLIENT_LISTEN` | Client bir subject dinlemeye başladı |
 | `EVENT_RECEIVED` | Client event gönderdi |
@@ -125,7 +130,8 @@ ile gönderildiyse olaya `"isError": true` alanı eklenir (false ise alan yazıl
 
 ## 4) `e5-tap` ile dinlemek
 
-`e5-tap`, egzoz portunu dinleyen bağımsız bir komut satırı aracıdır.
+`e5-tap`, egzoz portunu dinleyen bağımsız bir komut satırı aracıdır. Docker
+imajlarına dahil değildir; kaynak koddan çalıştırılır.
 
 ### Çalıştırma
 
@@ -154,7 +160,7 @@ go run ./cmd/e5-tap -raw | jq
 | `-insecure` | — | `false` | TLS sertifika doğrulamasını atla (dev) |
 | `-ca` | `E5_EXHAUST_CA_FILE` | (boş) | Sunucuyu doğrulamak için CA dosyası |
 | `-raw` | — | `false` | Biçimlendirilmiş yerine ham NDJSON bas |
-| `-reconnect` | — | `true` | Bağlantı koparsa otomatik yeniden bağlan |
+| `-reconnect` | `E5_EXHAUST_RECONNECT` | `true` | Bağlantı koparsa otomatik yeniden bağlan |
 
 ### Örnek çıktı
 

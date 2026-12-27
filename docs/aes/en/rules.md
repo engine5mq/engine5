@@ -1,34 +1,21 @@
-# AES: persistent retry and retention
+# AES rules
 
-[Türkçe](../tr-tr/4%20-%20aes.md)
+[Türkçe](../tr/rules.md) · [AES](./README.md)
 
-AES saves tap events to a database, except request/response logs, which are
-discarded by default and retained only when selected by `request_rules`.
-Matching event deliveries are tracked
-separately by message ID + subject + consumer group. Failure in one group does
-not reopen successful deliveries in other groups.
+Rules live in `aes.rules.json`, in three separate lists:
 
-## Rule manifest and JSON Schema
+| List | When to use it |
+|---|---|
+| [`rules`](#event-rules-rules) | To resend and clean up events that were delivered but not processed |
+| [`target_rules`](#target-group-rules-target_rules) | When a group must receive an event, even if it is offline |
+| [`request_rules`](#requestresponse-log-retention) | To keep selected request/response logs |
 
-- [Active manifest](../../aes.rules.json): event rules control retry/cleanup.
-  Missing or empty `request_rules` disables request/response log persistence.
-- [Example manifest](../../aes.rules.example.json): runnable examples, not
-  enabled automatically.
-- [JSON Schema](../../aes.rules.schema.json): field descriptions, types,
-  required fields, defaults, enums and numeric limits.
+Rules are read at startup. Restart AES after changing them.
 
-Keep the manifest beside `aes.env`. `E5_AES_RULES_FILE` overrides its path,
-which is resolved relative to the working directory. The launcher/IDE must load
-environment variables; AES does not read an env file itself.
+## Event rules (`rules`)
 
-[VS Code workspace settings](../../.vscode/settings.json) associate the active
-and example manifests with the local schema, enabling completion, hover
-descriptions and validation without downloading the schema.
-
-**Do not add `$schema` to the manifest:** AES rejects unknown root fields.
-The association belongs in editor settings. For a custom filename, add it to
-the `json.schemas` `fileMatch` list. Schema defaults are informational; AES
-applies defaults when fields are omitted.
+An empty `rules` list keeps event logging on and turns off the retries and
+cleanup that depend on this list.
 
 ```json
 {
@@ -96,31 +83,6 @@ terminal failure: AES waits for its result or configured timeout.
 Success stops retry even before the limit is reached, then starts successful
 retention. Pending or unlimited retries are not removed by failed retention.
 
-### Example manifest behavior
-
-1. `order.created`: tracks initial deliveries to names starting with
-   `orders-worker-` in group `orders`. Retries after 30 seconds, up to five
-   times. Missing results after 120 seconds count as failures. Retains successes
-   for one hour and terminal failures for one day.
-2. `^payment\\.`: matches subjects starting with `payment.` across all groups
-   and instances. Explicit failures retry every 60 seconds without a limit.
-   Missing results after 300 seconds are kept without automatic action.
-   Successes are retained for one hour.
-3. `temporary.notification`: never retries. Removes records with no result
-   after 600 seconds, retaining successful records for 60 seconds. Omitted
-   fields use their defaults.
-4. Target `^payment\\.completed$`: expects group `billing` to receive the
-   event. If not delivered within 5 seconds, retries every 60 seconds, preferably
-   to instance `billing-1`, up to 20 times. Stops retrying after one day without
-   delivery; retains terminal failures for 7 days.
-5. Request `audit/payment-details`: retains request/response logs for one day.
-6. Request `^audit/permanent/`: retains matching request/response logs indefinitely.
-   Other requests are not saved.
-
-Copy the desired rules into the active manifest, or set
-`E5_AES_RULES_FILE=aes.rules.example.json` and restart AES. The latter enables
-**all** example rules, including the destructive `remove` policy.
-
 ## Target group rules (`target_rules`)
 
 `rules` starts tracking only after an event is **delivered** to a consumer. If
@@ -176,7 +138,7 @@ groups are still tracked by `rules`. Even if the `EVENT_RECEIVED` log is lost,
 `EVENT_DELIVERED` to the group is tracked by the target rule.
 `target_instance` only affects retries; the broker performs the initial
 dispatch. Pinning an instance requires the client to connect with a unique
-`instanceId`; the broker renames duplicate names.
+`instanceId`; the broker does not prevent duplicate names.
 
 A lost tap event or a broker delay longer than `delivery_grace` can resend an
 event that was already delivered. Treat `originalMessageId`-based idempotency
@@ -233,78 +195,45 @@ Restart AES to reload rules. Existing selected requests retain their snapshotted
 timeouts and deadlines. Legacy request/response logs without retention
 metadata are **not retroactively deleted**.
 
-## Connections and database
+## JSON Schema and example manifest
 
-AES uses two connections:
+- [Active manifest](../../../aes.rules.json): the file read by default when running from source.
+  The Docker image reads `/config/aes.rules.json` instead.
+- [Example manifest](../../../aes.rules.example.json): shows three event, one
+  target group and two request policies; not enabled automatically from source.
+- [JSON Schema](../../../aes.rules.schema.json): field types, required fields,
+  enums, defaults and numeric limits.
 
-- Tap: `E5_EXHAUST_HOST`, `E5_EXHAUST_PORT`, `E5_EXHAUST_KEY`,
-  `E5_EXHAUST_TLS`, `E5_EXHAUST_CA_FILE`, `E5_EXHAUST_RECONNECT`.
-- Retry publisher: `E5_HOST` (localhost), `E5_PORT` (3535), `E5_TLS` (false),
-  `E5_AES_AUTH_KEY` (empty). The CA file is shared via `E5_EXHAUST_CA_FILE`.
-  When broker authentication is enabled, the AES identity needs publish
-  permission for the relevant subjects.
+[VS Code workspace settings](../../../.vscode/settings.json) associate the active
+and example manifests with the local schema. Completion, hover descriptions and
+validation work without a network connection. Schema `default` values are
+informational; AES applies the defaults for omitted fields.
 
-TLS settings must match each server port; certificate verification is not
-skipped. Tap carries the original body. `E5_EXHAUST_INCLUDE_CONTENT` controls
-**console-only** masking and does not affect the body stored by AES.
+**Do not add `$schema` to the manifest.** AES rejects unknown root fields. The
+association belongs in editor settings; for a custom filename, add it to the
+`json.schemas` `fileMatch` list.
 
-The AES schema uses MySQL: `E5_AES_DB_DRIVER=mysql`, default port `3306`.
-Other `E5_AES_DB_*` connection settings remain available. The former PostgreSQL
-default lacked an implemented driver/DSN and is not supported. SQLite is used
-only in isolated automated tests.
+## Example manifest behavior
 
-With `E5_AES_DB_GENERATE_IF_NOT_EXIST=true`, AES creates:
+1. `order.created`: tracks initial deliveries to names starting with
+   `orders-worker-` in group `orders`. Retries after 30 seconds, up to five
+   times. Missing results after 120 seconds count as failures. Retains successes
+   for one hour and terminal failures for one day.
+2. `^payment\.`: matches subjects starting with `payment.` across all groups
+   and instances. Explicit failures retry every 60 seconds without a limit.
+   Missing results after 300 seconds are kept without automatic action.
+   Successes are retained for one hour.
+3. `temporary.notification`: never retries. Removes records with no result
+   after 600 seconds, retaining successful records for 60 seconds. Omitted
+   fields use their defaults.
+4. Target `^payment\.completed$`: expects group `billing` to receive the
+   event. If not delivered within 5 seconds, retries every 60 seconds, preferably
+   to instance `billing-1`, up to 20 times. Stops retrying after one day without
+   delivery; retains terminal failures for 7 days.
+5. Request `audit/payment-details`: retains request/response logs for one day.
+6. Request `^audit/permanent/`: retains matching request/response logs indefinitely.
+   Other requests are not saved.
 
-- `aes_event_tap`: event logs. The `is_error` column marks `RESPONSE_RECEIVED`/`RESPONSE_DELIVERED`
-  rows whose response was sent with `isError=true` (default `0`).
-- `aes_delivery`: body, state, retry counter, timestamps and policy snapshot.
-- `aes_attempt`: attempt message ID to delivery mapping.
-- `aes_request`: subject, retention timeout and deadline for selected requests only.
-- `aes_schema_version`: one row, `id=1`, `version=2`.
-
-Unsupported (newer) schema versions are rejected. When automatic creation is
-disabled, AES checks the existing version table and rejects outdated version `1`.
-For an existing v1 installation, start once with
-`E5_AES_DB_GENERATE_IF_NOT_EXIST=true`: missing tables (`aes_request`) are created,
-the `is_error` column (`NOT NULL DEFAULT 0`) is added to `aes_event_tap`, and the
-version is updated to `2`.
-
-## Retry protocol and cleanup
-
-AES sends `RETRY_EVENT` to the broker. The broker delivers a normal `EVENT`
-to exactly one active listener in the failed group. This may be a different
-instance from the original consumer. Rule name filters select the initial
-delivery; they do not pin retries to that instance. When a `target_rules`
-entry sets `target_instance`, `RETRY_EVENT` carries `instanceId`; the broker
-prefers that instance if connected, otherwise another listener in the group. Normal `EVENT` broadcasts
-still reach all listening groups.
-
-Each retry has a new `messageId`; `originalMessageId` identifies the original
-event. Consumers must report the **received attempt messageId** and subject in
-their consumption result. The broker derives the group from the actual
-connection.
-
-`RETRY_ACCEPTED` means queued for the consumer, not successfully consumed.
-`RETRY_NO_TARGET`, `RETRY_ERROR` and failures before sending do not consume the
-retry limit; AES tries again after `try_after`. An ambiguous connection failure
-after sending preserves the reserved attempt and waits for a result/timeout.
-The same protection applies if AES crashes during publishing; with timeout
-disabled, the ambiguous attempt remains retained.
-
-A late success can complete the delivery. Old/duplicate errors do not schedule
-extra retries or reopen successful records.
-
-One scheduler goroutine runs every second, processing up to 100 due requests
-and 100 due event deliveries.
-Durations specify the earliest action time; database/network load may delay
-execution. Cleanup deletes terminal deliveries, attempt mappings and that
-group's logs together. The shared `EVENT_RECEIVED` log is deleted after the
-last tracked group is cleaned. Other groups' logs are preserved.
-
-Exhaust/tap is not a durable, acknowledged queue: disconnects or buffer overflow
-can lose events. AES tracks events it receives and successfully persists.
-Retry may cause duplicate processing; consumer-side idempotency using
-`originalMessageId` is recommended.
-
-Start with `go run ./cmd/aes` after loading environment variables.
-SIGINT/SIGTERM stops the scheduler, closes tap and releases the database.
+Copy the desired rules into the active manifest, or set
+`E5_AES_RULES_FILE=aes.rules.example.json` and restart AES. The latter enables
+**all** example rules, including the destructive `remove` policy.

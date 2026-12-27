@@ -1,13 +1,35 @@
 # Engine5
-> ⚠️⚠️ Not Ready For Production - Use at your own risk ⚠️⚠️
 
-## Synopsis
+[Türkçe](./readme.tr.md)
 
-A lightweight MQ service that is written in golang
+> ⚠️ Not ready for production. Use at your own risk.
 
-## Detailed documentation
+A lightweight message broker written in Go, and its companion service for
+persistence and retries.
 
-- [AES retry and retention (English)](./docs/en-us/4%20-%20aes.md)
-- [AES retry and retention (Turkish)](./docs/tr-tr/4%20-%20aes.md)
-- [Exhaust / tap (Turkish)](./docs/tr-tr/3%20-%20exhaust.md)
-- [AES rules JSON Schema](./aes.rules.schema.json) · [Example manifest](./aes.rules.example.json)
+| Application | What it does | Documentation | Docker image |
+|---|---|---|---|
+| **Engine5** | Broker: routes events and request/response messages between services | [English](./docs/engine5/en/README.md) · [Türkçe](./docs/engine5/tr/README.md) | `hcangunduz/engine5` |
+| **AES** | Optional: records events in MySQL and resends those not processed | [English](./docs/aes/en/README.md) · [Türkçe](./docs/aes/tr/README.md) | `hcangunduz/engine5-aes` |
+
+Engine5 works on its own. Add AES if you need important events to be resent when
+a consumer fails or is offline.
+
+## Quick start
+
+For local development only, with TLS and authentication disabled:
+
+```bash
+ENABLE_TLS=false REQUIRE_AUTH=false go run ./cmd/engine5
+```
+
+Next: [install Engine5](./docs/engine5/en/installation.md),
+[connect a client](./docs/engine5/en/clients.md) or
+[set up AES](./docs/aes/en/installation.md).
+
+## More
+
+- [Development and releases](./docs/development.md)
+- [Reporting a vulnerability](./SECURITY.md)
+- [Questions and bugs](https://github.com/engine5mq/engine5/issues)
+- [MIT License](./LICENSE)
