@@ -134,7 +134,6 @@ func (connCl *ConnectedClient) ReviewPayload(pl Payload) {
 		connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientListen, Instance: connCl.instanceName, Subject: pl.Subject, Msg: "Client is listening subject"})
 		connCl.Listen(pl.Subject)
 		connCl.Write(Payload{Command: CtRecieved, Subject: pl.Subject})
-		go connCl.operator.rescanRequestsForClient(connCl)
 	case CtEvent:
 		connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelDebug, Kind: KindEventReceived, Instance: connCl.instanceName, Subject: pl.Subject, MessageId: pl.MessageId, Content: pl.Content, Msg: "Client sent an event"})
 		msg := MessageFromPayload(pl)

@@ -64,7 +64,6 @@ func Run() {
 		instanceGroupSelectionIndexes: make(map[string]*InstanceGroupIndexSelection),
 		clientConnectionQueue:         NewTaskQueue(1),
 		authConfig:                    authConfig,
-		haveNewRequests:               make(chan struct{}, 1),
 		exhaust:                       exhaust,
 	}
 

@@ -38,5 +38,5 @@ openssl s_client -connect localhost:3535 -CAfile certs/ca.crt
 | Aynı `InstanceId` engellenmez | İki bağlantı da aynı adı kullanır; biri kapanınca diğeri de mesaj alamaz | Her instance'a benzersiz `InstanceId` verin |
 | Mesajlar kalıcı değildir | Broker kapanınca veya dinleyici yoksa mesaj kaybolur | Önemli event'ler için [AES](../../aes/tr/README.md) kullanın |
 | Yavaş client mesaj kaybedebilir | Client başına gönderim kuyruğu 100 mesajdır; doluysa yeni mesaj düşer. Exhaust'ta yine de `EVENT_DELIVERED` görünür | `INTERNAL_ERROR` ve `write queue full` loglarını izleyin |
-| Request için broker timeout'u yok | Cevaplanmayan istek, isteyen vazgeçse bile broker'da kalır ve bir CPU çekirdeğini sürekli meşgul eder | Alıcılar her isteğe cevap versin |
+| Request için broker timeout'u yok | Cevaplanmayan istek, isteyen vazgeçse bile broker'ın belleğinde kalır | Alıcılar her isteğe cevap versin |
 | Gelen mesaj boyutu sınırsız | Büyük uzunluk bildiren bir client çok bellek ayırtabilir | Portu yalnızca güvenilen ağa açın |

@@ -38,5 +38,5 @@ These apply to version `0.0.19-alpha`.
 | Duplicate `InstanceId` is not prevented | Both connections use the name; when one closes, the other stops receiving messages too | Give every instance a unique `InstanceId` |
 | Messages are not persistent | Messages are lost when the broker stops or nobody listens | Use [AES](../../aes/en/README.md) for important events |
 | A slow client may lose messages | Each client has a send queue of 100 messages; when full, new ones are dropped. The exhaust still shows `EVENT_DELIVERED` | Watch for `INTERNAL_ERROR` and `write queue full` in the logs |
-| No broker timeout for requests | An unanswered request stays in the broker even after the requester gives up, and keeps one CPU core busy | Make receivers answer every request |
+| No broker timeout for requests | An unanswered request stays in the broker's memory even after the requester gives up | Make receivers answer every request |
 | Incoming message size is unlimited | A client announcing a large length can make the broker allocate a lot of memory | Expose the port only to a trusted network |
