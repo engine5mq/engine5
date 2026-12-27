@@ -125,3 +125,27 @@ func TestRequestWithoutTargetGetsSingleError(t *testing.T) {
 		t.Fatal("error repeated or request left pending")
 	}
 }
+
+func TestSweepRequests(t *testing.T) {
+	waiting, gone := retryTestClient(t, "waiting"), retryTestClient(t, "gone")
+	gone.died.Store(true)
+	now := time.Now()
+	op := &MessageOperator{
+		exhaust: &Exhaust{queue: make(chan ExhaustEvent, 10)},
+		ongoingRequests: map[string]*OngoingRequest{
+			"fresh":        {targetInstance: waiting, expiresAt: now.Add(time.Second)},
+			"expired":      {targetInstance: waiting, expiresAt: now},
+			"disconnected": {targetInstance: gone, expiresAt: now.Add(time.Second)},
+		},
+	}
+	op.sweepRequests(now)
+	if len(op.ongoingRequests) != 1 || op.ongoingRequests["fresh"] == nil {
+		t.Fatalf("unexpected pending requests: %v", op.ongoingRequests)
+	}
+	if got := queuedPayload(t, waiting); got.Command != CtResponseError || got.ResponseOfMessageId != "expired" {
+		t.Fatalf("unexpected timeout reply: %+v", got)
+	}
+	if len(waiting.writeQueue) != 0 {
+		t.Fatal("more than one timeout reply")
+	}
+}

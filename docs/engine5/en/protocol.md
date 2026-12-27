@@ -12,6 +12,9 @@ The connection is TCP or TLS. Every message, in both directions, consists of:
 1. A 4-byte length (`uint32`, big-endian)
 2. A `Payload` map of that length, encoded as MessagePack
 
+A client sending a message larger than `E5_MAX_MESSAGE_SIZE` (16 MB by default) is
+disconnected.
+
 Map keys **start with a capital letter** (`Command`, `InstanceId`). Lowercase
 keys such as `command` are not recognized. JSON examples on this page are for
 readability only; the data on the wire is MessagePack.
@@ -131,13 +134,16 @@ are essential: it has no other way to know that an event was processed.
 3. The broker forwards the response to the requester.
 
 If there is no eligible listener, the requester gets `RESPONSE_ERROR`. If the
-receiver never answers, the broker does not time out; the client must.
+receiver does not answer within 5 minutes, the broker drops the request and also
+sends `RESPONSE_ERROR`; a later response is not forwarded. This is checked every
+30 seconds. Clients must handle shorter timeouts themselves.
 
 ### Responses carrying errors
 
 A `RESPONSE` may set `IsError: true`. The broker forwards it unchanged and the
 command remains `RESPONSE`. Clients decide the format of the error content.
-`RESPONSE_ERROR`, in contrast, means the broker could not route the request.
+`RESPONSE_ERROR`, in contrast, means the broker could not route the request or got
+no answer in time.
 
 ## Retry
 

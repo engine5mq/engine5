@@ -2,8 +2,9 @@ package server
 
 import (
 	"bufio"
-	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -220,91 +221,41 @@ func (connCl *ConnectedClient) ReaderLoop() {
 	reader := bufio.NewReader(connCl.connection)
 
 	for {
-		// Length-prefixed protocol: Önce 4 byte uzunluk bilgisini oku
-		lengthBytesRemaining := 4
-		lengthBytes := make([]byte, 4)
-		// _, err := reader.Read(lengthBytes)
-		// if err != nil {
-		// 	println("Error reading length prefix: ", err)
-		// 	break
-		// }
-		for lengthBytesRemaining > 0 {
-			n, err := reader.Read(lengthBytes[4-lengthBytesRemaining:])
-
-			if err != nil {
-				if (err.Error() == "EOF") || (err.Error() == "read tcp "+connCl.connection.LocalAddr().String()+"->"+connCl.connection.RemoteAddr().String()+": use of closed network connection") {
-					connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientClosing, Instance: connCl.instanceName, Msg: "Connection closed by client"})
-					connCl.Die()
-					return
-				}
-				// tls: first record does not look like a TLS handshake, bu hata genellikle TLS olmayan bir bağlantının TLS bekleyen bir sunucuya bağlanmaya çalışması durumunda ortaya çıkar, bu durumda da bağlantının kapandığını varsayıp client'ı öldürüyoruz
-				if err.Error() == "tls: first record does not look like a TLS handshake" {
-					connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindProtocolError, Instance: connCl.instanceName, Msg: "Non-TLS connection to TLS server, closing connection"})
-					connCl.Die()
-					return
-				}
-				// TLS bağlantısında bazen "remote error: handshake failure" hatası alınabiliyor, bu durumda da bağlantının kapandığını varsayıp client'ı öldürüyoruz
-				if err.Error() == "remote error: handshake failure" {
-					connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindProtocolError, Instance: connCl.instanceName, Msg: "TLS handshake failure, closing connection"})
-					connCl.Die()
-					return
-				}
-
-				connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindProtocolError, Instance: connCl.instanceName, Msg: "Error reading length prefix", Err: err.Error()})
-				break
-			}
-			lengthBytesRemaining -= n
+		data, err := readFrame(reader, connCl.operator.maxMessageSize)
+		if err != nil {
+			connCl.emitReadError(err)
+			return
 		}
 
-		// Uzunluk bilgisini uint32'ye çevir
-		messageLength := binary.BigEndian.Uint32(lengthBytes)
-
-		// Belirtilen uzunlukta msgpack verisini oku
-		remainingLength := int(messageLength)
-		msgpackData := make([]byte, remainingLength)
-		// _, err = reader.Read(msgpackData)
-		for remainingLength > 0 {
-			n, err := reader.Read(msgpackData[messageLength-uint32(remainingLength):])
-			if err != nil {
-				if (err.Error() == "EOF") || (err.Error() == "read tcp "+connCl.connection.LocalAddr().String()+"->"+connCl.connection.RemoteAddr().String()+": use of closed network connection") {
-					connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientClosing, Instance: connCl.instanceName, Msg: "Connection closed by client"})
-					connCl.Die()
-					return
-				}
-				// tls: first record does not look like a TLS handshake, bu hata genellikle TLS olmayan bir bağlantının TLS bekleyen bir sunucuya bağlanmaya çalışması durumunda ortaya çıkar, bu durumda da bağlantının kapandığını varsayıp client'ı öldürüyoruz
-				if err.Error() == "tls: first record does not look like a TLS handshake" {
-					connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindProtocolError, Instance: connCl.instanceName, Msg: "Non-TLS connection to TLS server, closing connection"})
-					connCl.Die()
-					return
-				}
-				// TLS bağlantısında bazen "remote error: handshake failure" hatası alınabiliyor, bu durumda da bağlantının kapandığını varsayıp client'ı öldürüyoruz
-				if err.Error() == "remote error: handshake failure" {
-					connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindProtocolError, Instance: connCl.instanceName, Msg: "TLS handshake failure, closing connection"})
-					connCl.Die()
-					return
-				}
-				connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindProtocolError, Instance: connCl.instanceName, Msg: "Error reading msgpack data", Err: err.Error()})
-				break
-			}
-			remainingLength -= n
+		pl, err := parsePayloadMsgPack(data)
+		if err != nil {
+			connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindParseError, Instance: connCl.instanceName, Msg: "Error while parsing payload", Err: err.Error()})
+			continue
 		}
-
-		// if err != nil {
-		// 	println("Error reading msgpack data: ", err)
-		// 	break
-		// }
-
-		// Msgpack verisini parse et
-		pl, err2 := parsePayloadMsgPack(msgpackData)
-		if err2 != nil {
-			connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindParseError, Instance: connCl.instanceName, Msg: "Error while parsing payload", Err: err2.Error()})
-		} else {
-			connCl.ReviewPayload(pl)
-			if connCl.died.Load() {
-				break
-			}
+		connCl.ReviewPayload(pl)
+		if connCl.died.Load() {
+			return
 		}
 	}
+}
+
+// emitReadError, okuma döngüsünü bitiren hatayı exhaust'a yazar.
+func (connCl *ConnectedClient) emitReadError(err error) {
+	ev := ExhaustEvent{Level: slog.LevelWarn, Kind: KindProtocolError, Instance: connCl.instanceName}
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
+		ev.Level, ev.Kind, ev.Msg = slog.LevelInfo, KindClientClosing, "Connection closed by client"
+	case errors.Is(err, errMessageTooLarge):
+		ev.Msg, ev.Err = "Message exceeds the size limit, closing connection", err.Error()
+	case err.Error() == "tls: first record does not look like a TLS handshake":
+		// Genellikle TLS olmayan bir client TLS bekleyen sunucuya bağlanınca oluşur.
+		ev.Msg = "Non-TLS connection to TLS server, closing connection"
+	case err.Error() == "remote error: handshake failure":
+		ev.Msg = "TLS handshake failure, closing connection"
+	default:
+		ev.Level, ev.Msg, ev.Err = slog.LevelError, "Error reading message", err.Error()
+	}
+	connCl.operator.exhaust.Emit(ev)
 }
 
 func (connCl *ConnectedClient) Listen(subjectName string) {

@@ -12,6 +12,9 @@ Bağlantı TCP veya TLS'tir. Her iki yönde her mesaj şu şekilde gönderilir:
 1. 4 byte uzunluk (`uint32`, big-endian)
 2. O uzunlukta, MessagePack ile kodlanmış bir `Payload` map'i
 
+`E5_MAX_MESSAGE_SIZE` değerinden (varsayılan 16 MB) büyük mesaj gönderen client'ın
+bağlantısı kapatılır.
+
 Map anahtarları **büyük harfle başlar** (`Command`, `InstanceId`). Küçük harfli
 `command` gibi anahtarlar tanınmaz. Bu sayfadaki JSON örnekleri yalnızca okuma
 kolaylığı içindir; hatta giden veri MessagePack'tir.
@@ -129,14 +132,17 @@ gereklidir: AES bir event'in işlendiğini başka türlü bilemez.
    `RESPONSE` gönderir.
 3. Broker cevabı isteyene iletir.
 
-Uygun dinleyici yoksa isteyen `RESPONSE_ERROR` alır. Alıcı cevap vermezse broker
-timeout uygulamaz; süreyi client yönetmelidir.
+Uygun dinleyici yoksa isteyen `RESPONSE_ERROR` alır. Alıcı 5 dakika içinde cevap
+vermezse broker isteği siler ve yine `RESPONSE_ERROR` gönderir; sonradan gelen
+cevap iletilmez. Kontrol 30 saniyede bir yapılır. Daha kısa süreleri client
+yönetmelidir.
 
 ### Hata taşıyan cevaplar
 
 `RESPONSE` içinde `IsError: true` gönderilebilir. Broker alanı değiştirmeden
 iletir, komut yine `RESPONSE` kalır. Hata içeriğinin formatı client'lara aittir.
-`RESPONSE_ERROR` ise broker'ın isteği yönlendiremediğini anlatır.
+`RESPONSE_ERROR` ise broker'ın isteği yönlendiremediğini veya zamanında cevap
+alamadığını anlatır.
 
 ## Retry
 

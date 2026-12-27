@@ -3,8 +3,15 @@ package server
 import (
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
+)
+
+const (
+	// requestTimeout, broker'ın bir isteğin cevabını en fazla ne kadar beklediğidir.
+	requestTimeout       = 5 * time.Minute
+	requestSweepInterval = 30 * time.Second
 )
 
 type RequestGateObject struct {
@@ -15,7 +22,8 @@ type RequestGateObject struct {
 
 type OngoingRequest struct {
 	targetInstance *ConnectedClient
-	requestMessage *Message
+	subject        string
+	expiresAt      time.Time
 }
 
 type InstanceGroupIndexSelection struct {
@@ -32,6 +40,7 @@ type MessageOperator struct {
 	ongoingRequests               map[string]*OngoingRequest
 	instanceGroupSelectionIndexes map[string]*InstanceGroupIndexSelection
 	authConfig                    *AuthConfig
+	maxMessageSize                int // byte; 0 ise defaultMaxMessageSize
 	exhaust                       *Exhaust
 }
 
@@ -42,12 +51,46 @@ func (op *MessageOperator) LoopMessages() {
 	}
 }
 
-// LoopRequests, requestGate'e gelen istek ve cevapları sırayla işler. Kanal
-// boşken bloklanır; bekleyen istek olması döngüyü döndürmez. ongoingRequests'e
+// LoopRequests, requestGate'e gelen istek ve cevapları sırayla işler ve
+// cevaplanmayan eski istekleri düzenli olarak temizler. ongoingRequests'e
 // yalnızca bu goroutine erişir.
 func (op *MessageOperator) LoopRequests() {
-	for incoming := range op.requestGate {
-		op.handleRequestGate(incoming)
+	ticker := time.NewTicker(requestSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case incoming, ok := <-op.requestGate:
+			if !ok {
+				return
+			}
+			op.handleRequestGate(incoming)
+		case now := <-ticker.C:
+			op.sweepRequests(now)
+		}
+	}
+}
+
+// sweepRequests, isteyeni kopmuş veya süresi dolmuş istekleri siler. Süresi
+// dolanlarda isteyene RESPONSE_ERROR gönderir.
+func (op *MessageOperator) sweepRequests(now time.Time) {
+	for id, request := range op.ongoingRequests {
+		requester := request.targetInstance
+		if requester.died.Load() {
+			delete(op.ongoingRequests, id)
+			continue
+		}
+		if now.Before(request.expiresAt) {
+			continue
+		}
+		delete(op.ongoingRequests, id)
+		requester.Write(Payload{
+			Command:             CtResponseError,
+			Content:             "The request was not answered in time.",
+			Subject:             request.subject,
+			ResponseErrorSide:   CtResponseErrorSideE5,
+			ResponseOfMessageId: id,
+		})
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindInternalError, Instance: requester.instanceName, Subject: request.subject, MessageId: id, Msg: "Request was not answered in time"})
 	}
 }
 
@@ -111,7 +154,11 @@ func (op *MessageOperator) routeRequest(requester *ConnectedClient, message *Mes
 		return
 	}
 
-	op.ongoingRequests[message.id] = &OngoingRequest{targetInstance: requester, requestMessage: message}
+	op.ongoingRequests[message.id] = &OngoingRequest{
+		targetInstance: requester,
+		subject:        message.targetSubjectName,
+		expiresAt:      time.Now().Add(requestTimeout),
+	}
 	isi := op.SelectIndex(message.targetSubjectName+"_"+message.targetInstanceGroupName, len(relatedInstances))
 	instance := relatedInstances[isi]
 	instance.Write(Payload{

@@ -65,6 +65,7 @@ func Run() {
 		requestGate:                   make(chan *RequestGateObject, 100),
 		instanceGroupSelectionIndexes: make(map[string]*InstanceGroupIndexSelection),
 		authConfig:                    authConfig,
+		maxMessageSize:                cfg.MaxMessageSize,
 		exhaust:                       exhaust,
 	}
 

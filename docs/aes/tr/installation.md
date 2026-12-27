@@ -25,7 +25,7 @@ Yalnızca iç ağda, TLS kapalı bir örnek:
 ```yaml
 services:
   engine5:
-    image: hcangunduz/engine5:0.0.19-alpha
+    image: hcangunduz/engine5:0.0.20-alpha
     environment:
       ENABLE_TLS: "false"
       AUTH_SECRET: ${AUTH_SECRET}
@@ -43,7 +43,7 @@ services:
       - aes-db:/var/lib/mysql
 
   aes:
-    image: hcangunduz/engine5-aes:0.0.19-alpha
+    image: hcangunduz/engine5-aes:0.0.20-alpha
     restart: unless-stopped
     depends_on:
       - engine5

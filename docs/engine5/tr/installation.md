@@ -13,7 +13,7 @@ Yerel geliştirme için TLS ve auth kapalı örnek:
 ```yaml
 services:
   engine5:
-    image: hcangunduz/engine5:0.0.19-alpha
+    image: hcangunduz/engine5:0.0.20-alpha
     environment:
       ENABLE_TLS: "false"
       REQUIRE_AUTH: "false"
@@ -26,7 +26,7 @@ TLS ve auth açık örnek:
 ```yaml
 services:
   engine5:
-    image: hcangunduz/engine5:0.0.19-alpha
+    image: hcangunduz/engine5:0.0.20-alpha
     environment:
       AUTH_SECRET: ${AUTH_SECRET}
       TLS_CERT_FILE: /certs/server.crt

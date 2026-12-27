@@ -14,6 +14,7 @@ logging by default. To watch the whole stream, use [e5-tap](./exhaust.md).
 | Connection closes without a reply, or hangs, after `CONNECT` | Wrong or missing `AuthKey`. Look for `AUTH_REJECTED` in the broker log |
 | Your own client gets no reply | Field names must be capitalized like `Command`, and the first message must be `CONNECT` |
 | Connections drop at regular intervals | `CONNECTION_TIMEOUT` is low; it is the total connection lifetime |
+| `Message exceeds the size limit` in the log | The message is too large; raise `E5_MAX_MESSAGE_SIZE` if needed |
 | `rate limit exceeded` | Raise `rate_limit`; `0` rejects everything |
 | `permission denied for action` | Check the permission and subject in `CLIENT_PERMISSIONS` |
 | Event does not arrive | Look for `EVENT_NO_LISTENER` in the log; the subject must match exactly |
@@ -27,8 +28,14 @@ openssl s_client -connect localhost:3535 -CAfile certs/ca.crt
 
 ## Known limitations
 
-These apply to the current source code. Images up to and including
-`0.0.19-alpha` also have these problems, fixed in the next version:
+These apply to the current source code. Older images also have these problems.
+
+Up to `0.0.20-alpha`:
+
+- Unanswered requests stay in the broker's memory.
+- The size of incoming messages is not limited.
+
+Up to `0.0.19-alpha`:
 
 - `MAX_CONNECTIONS` has no effect.
 - The Docker healthcheck does not work; the container appears `unhealthy`.
@@ -42,5 +49,3 @@ These apply to the current source code. Images up to and including
 | `CONNECT_ERROR` does not reach the client | A rejected client is not told why; the connection closes without a reply | Look for `AUTH_REJECTED` in the broker log |
 | Messages are not persistent | Messages are lost when the broker stops or nobody listens | Use [AES](../../aes/en/README.md) for important events |
 | A slow client may lose messages | Each client has a send queue of 100 messages; when full, new ones are dropped. The exhaust still shows `EVENT_DELIVERED` | Watch for `INTERNAL_ERROR` and `write queue full` in the logs |
-| No broker timeout for requests | An unanswered request stays in the broker's memory even after the requester gives up | Make receivers answer every request |
-| Incoming message size is unlimited | A client announcing a large length can make the broker allocate a lot of memory | Expose the port only to a trusted network |

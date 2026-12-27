@@ -14,6 +14,7 @@ varsayılan olarak kapatır. Tüm akışı izlemek için [e5-tap](./exhaust.md) 
 | Bağlantı `CONNECT` sonrası cevapsız kapanıyor veya takılıyor | Yanlış veya eksik `AuthKey`. Broker logunda `AUTH_REJECTED` arayın |
 | Kendi client'ınız cevap alamıyor | Alan adları `Command` gibi büyük harfle başlamalı; ilk mesaj `CONNECT` olmalı |
 | Bağlantılar düzenli aralıkla kopuyor | `CONNECTION_TIMEOUT` düşük; bu değer toplam bağlantı ömrüdür |
+| `Message exceeds the size limit` logu | Mesaj çok büyük; gerekiyorsa `E5_MAX_MESSAGE_SIZE` değerini yükseltin |
 | `rate limit exceeded` | `rate_limit` değerini yükseltin; `0` her şeyi reddeder |
 | `permission denied for action` | `CLIENT_PERMISSIONS` içindeki izin ve subject'i kontrol edin |
 | Event ulaşmıyor | Logda `EVENT_NO_LISTENER` arayın; subject birebir aynı olmalı |
@@ -27,8 +28,14 @@ openssl s_client -connect localhost:3535 -CAfile certs/ca.crt
 
 ## Bilinen kısıtlar
 
-Güncel kaynak kod için geçerlidir. `0.0.19-alpha` ve önceki imajlarda ayrıca
-şu sorunlar vardır; sonraki sürümde düzelecektir:
+Güncel kaynak kod için geçerlidir. Eski imajlarda ayrıca şu sorunlar vardır.
+
+`0.0.20-alpha` ve öncesi:
+
+- Cevaplanmayan istekler broker'ın belleğinde kalır.
+- Gelen mesajın boyutu sınırlanmaz.
+
+`0.0.19-alpha` ve öncesi:
 
 - `MAX_CONNECTIONS` etkisizdir.
 - Docker healthcheck'i çalışmaz, container `unhealthy` görünür.
@@ -42,5 +49,3 @@ Güncel kaynak kod için geçerlidir. `0.0.19-alpha` ve önceki imajlarda ayrıc
 | `CONNECT_ERROR` client'a ulaşmaz | Reddedilen client nedenini öğrenemez, bağlantı cevapsız kapanır | Broker logunda `AUTH_REJECTED` arayın |
 | Mesajlar kalıcı değildir | Broker kapanınca veya dinleyici yoksa mesaj kaybolur | Önemli event'ler için [AES](../../aes/tr/README.md) kullanın |
 | Yavaş client mesaj kaybedebilir | Client başına gönderim kuyruğu 100 mesajdır; doluysa yeni mesaj düşer. Exhaust'ta yine de `EVENT_DELIVERED` görünür | `INTERNAL_ERROR` ve `write queue full` loglarını izleyin |
-| Request için broker timeout'u yok | Cevaplanmayan istek, isteyen vazgeçse bile broker'ın belleğinde kalır | Alıcılar her isteğe cevap versin |
-| Gelen mesaj boyutu sınırsız | Büyük uzunluk bildiren bir client çok bellek ayırtabilir | Portu yalnızca güvenilen ağa açın |

@@ -20,6 +20,7 @@ kabul eder. Tanınmayan değerlerde varsayılan kullanılır.
 | `E5_PORT` | `3535` | Broker portu |
 | `CONNECTION_TIMEOUT` | `86400` | Bir bağlantının **toplam** ömrü, saniye. Trafik olsa da süre dolunca bağlantı kapanır |
 | `MAX_CONNECTIONS` | `1000` | Aynı anda açık en fazla bağlantı sayısı; aşan bağlantılar hemen kapatılır. `0.0.19-alpha` ve öncesinde etkisizdir |
+| `E5_MAX_MESSAGE_SIZE` | `16777216` | Kabul edilen en büyük mesaj, byte (16 MB). Aşan client'ın bağlantısı kapatılır |
 
 > `.env.example` içinde `CONNECTION_TIMEOUT=30` yazar. Bu değerle her bağlantı
 > 30 saniyede bir kopar; kopyaladıysanız yükseltin.
