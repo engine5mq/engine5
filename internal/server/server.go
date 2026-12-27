@@ -3,10 +3,12 @@ package server
 import (
 	"crypto/tls"
 	"engine5/internal/common"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
@@ -70,37 +72,27 @@ func Run() {
 	go mainOperator.LoopMessages()
 	go mainOperator.LoopRequests()
 
-	// Connection timeout and limits
-	maxConnections := cfg.MaxConnections
-	connectionTimeout := time.Duration(cfg.ConnectionTimeoutSec) * time.Second
-	activeConnections := 0
-	activeConnectionsMutex := make(chan struct {
-		isIncreasing bool
-	}, 1)
+	serve(ln, &mainOperator, cfg.MaxConnections, time.Duration(cfg.ConnectionTimeoutSec)*time.Second)
+}
 
-	go func() {
-		select {
-		case isIncreasing := <-activeConnectionsMutex:
-			if isIncreasing.isIncreasing {
-				activeConnections++
-			} else {
-				activeConnections--
-			}
-		default:
-			// No update, just continue
-		}
-	}()
+// serve, bağlantıları kabul eder ve aynı anda açık olanları maxConnections ile
+// sınırlar. Listener kapatılınca döner.
+func serve(ln net.Listener, op *MessageOperator, maxConnections int, connectionTimeout time.Duration) {
+	var activeConnections atomic.Int64
 
 	for {
 		conn, err := ln.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
 		if err != nil {
-			exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindServerError, Msg: "Connection accept error", Err: err.Error()})
+			op.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindServerError, Msg: "Connection accept error", Err: err.Error()})
 			continue
 		}
 
 		// Check connection limits
-		if activeConnections >= maxConnections {
-			exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindServerError, Msg: "Maximum connections reached, rejecting new connection"})
+		if activeConnections.Load() >= int64(maxConnections) {
+			op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindServerError, Msg: "Maximum connections reached, rejecting new connection"})
 			conn.Close()
 			continue
 		}
@@ -108,20 +100,16 @@ func Run() {
 		// Set connection timeout
 		conn.SetDeadline(time.Now().Add(connectionTimeout))
 
-		exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientConnecting, Remote: conn.RemoteAddr().String(), Msg: "Incoming connection"})
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientConnecting, Remote: conn.RemoteAddr().String(), Msg: "Incoming connection"})
+		activeConnections.Add(1)
 		go func() {
-			activeConnectionsMutex <- struct{ isIncreasing bool }{isIncreasing: true}
-		}()
-
-		go func() {
-			defer func() {
-				activeConnectionsMutex <- struct{ isIncreasing bool }{isIncreasing: false}
-			}()
-			handleConnection(conn, &mainOperator)
+			defer activeConnections.Add(-1)
+			handleConnection(conn, op)
 		}()
 	}
 }
 
+// handleConnection, bağlantı bitene kadar bloklanır ve soketi kapatır.
 func handleConnection(conn net.Conn, op *MessageOperator) {
 	var connCl = ConnectedClient{
 		died:       true,
@@ -144,6 +132,8 @@ func handleConnection(conn net.Conn, op *MessageOperator) {
 	connCl.SetOperator(op)
 	op.addConnectedClient(&connCl)
 
-	go connCl.ReaderLoop()
+	// Die, CONNECT tamamlanmamışsa soketi kapatmaz; burada her durumda kapatılır.
+	defer conn.Close()
 	go connCl.WriterLoop()
+	connCl.ReaderLoop()
 }

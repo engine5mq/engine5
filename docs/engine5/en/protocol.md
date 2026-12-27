@@ -64,7 +64,8 @@ On success the broker replies:
 - Do not use the same `InstanceId` for two connections; see
   [known limitations](./troubleshooting.md#known-limitations).
 - Failed authentication is meant to return `CONNECT_ERROR`, but in the current
-  version it does not reach the client. Always use a connection timeout.
+  version it does not reach the client; the connection closes without a reply.
+  Use a connection timeout in the client anyway.
 
 ## Commands
 

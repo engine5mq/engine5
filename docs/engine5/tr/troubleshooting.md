@@ -11,7 +11,7 @@ varsayılan olarak kapatır. Tüm akışı izlemek için [e5-tap](./exhaust.md) 
 |---|---|
 | `Failed to create TLS config` | Sertifika yok. [Sertifika üretin](./installation.md#sertifikalar) veya geliştirmede `ENABLE_TLS=false` yapın |
 | `Non-TLS connection to TLS server` logu | Client düz TCP ile bağlanıyor; TLS ayarını eşitleyin |
-| Client `CONNECT` sonrası takılıyor | Yanlış veya eksik `AuthKey`. Broker logunda `AUTH_REJECTED` arayın |
+| Bağlantı `CONNECT` sonrası cevapsız kapanıyor veya takılıyor | Yanlış veya eksik `AuthKey`. Broker logunda `AUTH_REJECTED` arayın |
 | Kendi client'ınız cevap alamıyor | Alan adları `Command` gibi büyük harfle başlamalı; ilk mesaj `CONNECT` olmalı |
 | Bağlantılar düzenli aralıkla kopuyor | `CONNECTION_TIMEOUT` düşük; bu değer toplam bağlantı ömrüdür |
 | `rate limit exceeded` | `rate_limit` değerini yükseltin; `0` her şeyi reddeder |
@@ -28,13 +28,17 @@ openssl s_client -connect localhost:3535 -CAfile certs/ca.crt
 
 ## Bilinen kısıtlar
 
-`0.0.19-alpha` sürümü için geçerlidir.
+Güncel kaynak kod için geçerlidir. `0.0.19-alpha` ve önceki imajlarda ayrıca
+şu sorunlar vardır; sonraki sürümde düzelecektir:
+
+- `MAX_CONNECTIONS` etkisizdir.
+- Cevaplanmayan bir istek, bir CPU çekirdeğini sürekli meşgul eder.
+- Kimlik doğrulaması başarısız olan bağlantı kapanmaz, askıda kalır.
 
 | Kısıt | Etkisi | Öneri |
 |---|---|---|
 | Healthcheck çalışmaz | `--health-check` parametresi kodda yok; komut ikinci bir broker başlatmayı dener ve hata verir. Container `unhealthy` görünür | Healthcheck'i kapatın veya TCP port kontrolü kullanın |
-| `MAX_CONNECTIONS` etkisiz | Bağlantı sayısı sınırlanmaz | Sınırı firewall veya proxy'de uygulayın |
-| `CONNECT_ERROR` client'a ulaşmaz | Reddedilen client cevap alamaz, bağlantı da hemen kapanmaz | Client'ta bağlantı timeout'u kullanın |
+| `CONNECT_ERROR` client'a ulaşmaz | Reddedilen client nedenini öğrenemez, bağlantı cevapsız kapanır | Broker logunda `AUTH_REJECTED` arayın |
 | Aynı `InstanceId` engellenmez | İki bağlantı da aynı adı kullanır; biri kapanınca diğeri de mesaj alamaz | Her instance'a benzersiz `InstanceId` verin |
 | Mesajlar kalıcı değildir | Broker kapanınca veya dinleyici yoksa mesaj kaybolur | Önemli event'ler için [AES](../../aes/tr/README.md) kullanın |
 | Yavaş client mesaj kaybedebilir | Client başına gönderim kuyruğu 100 mesajdır; doluysa yeni mesaj düşer. Exhaust'ta yine de `EVENT_DELIVERED` görünür | `INTERNAL_ERROR` ve `write queue full` loglarını izleyin |

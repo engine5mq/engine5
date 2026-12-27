@@ -104,6 +104,6 @@ Tap akışı mesaj içeriklerini **maskelemeden** yayınlar. Açtığınızda:
 - [ ] Secret'lar git'te değil; bu depodaki `.env` örnek değerleri kullanılmıyor
 - [ ] Gerekli instance'lar için dar `CLIENT_PERMISSIONS`
 - [ ] Tap kapalı veya anahtarlı, TLS'li ve ağdan yalıtılmış
-- [ ] Portlar firewall ile sınırlı (`MAX_CONNECTIONS` koruma sağlamaz)
+- [ ] Portlar firewall ile sınırlı, `MAX_CONNECTIONS` ihtiyaca uygun
 - [ ] `CONNECTION_TIMEOUT` ihtiyaca uygun, `30` değil
 - [ ] [Bilinen kısıtlar](./troubleshooting.md#bilinen-kısıtlar) değerlendirildi

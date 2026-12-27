@@ -64,7 +64,8 @@ Başarılıysa cevap gelir:
 - Aynı `InstanceId` iki bağlantıda kullanılmamalıdır; bkz.
   [bilinen kısıtlar](./troubleshooting.md#bilinen-kısıtlar).
 - Kimlik doğrulama başarısızsa `CONNECT_ERROR` tasarlanmıştır, ancak mevcut
-  sürümde client'a ulaşmaz. Client'ta mutlaka bağlantı timeout'u kullanın.
+  sürümde client'a ulaşmaz; bağlantı cevapsız kapanır. Client'ta yine de bağlantı
+  timeout'u kullanın.
 
 ## Komutlar
 

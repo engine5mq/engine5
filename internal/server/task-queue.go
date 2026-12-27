@@ -1,8 +1,9 @@
 package server
 
+// TaskQueue, verilen işleri worker goroutine'lerinde çalıştırır. Tek worker ile
+// işler Enqueue sırasına göre yürür.
 type TaskQueue struct {
-	tasks      chan func()
-	taskInsert chan bool
+	tasks chan func()
 }
 
 func NewTaskQueue(workerCount int) *TaskQueue {
@@ -16,22 +17,13 @@ func NewTaskQueue(workerCount int) *TaskQueue {
 }
 
 func (tq *TaskQueue) worker() {
-	for {
-		for task := range tq.tasks {
-			task()
-		}
-		for range tq.taskInsert {
-			break
-		}
+	for task := range tq.tasks {
+		task()
 	}
-
 }
 
+// Enqueue, işi kuyruğa ekler; kuyruk doluysa yer açılana kadar bekler.
+// Bir iş kendi kuyruğuna Enqueue yapmamalıdır.
 func (tq *TaskQueue) Enqueue(task func()) {
-	go func() {
-		tq.tasks <- task
-	}()
-	go func() {
-		tq.taskInsert <- true
-	}()
+	tq.tasks <- task
 }

@@ -153,7 +153,6 @@ func (op *MessageOperator) addConnectedClient(client *ConnectedClient) {
 			}
 		}
 		op.instances = append(op.instances, client)
-		client.SetOperator(op)
 	})
 
 }

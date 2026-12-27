@@ -105,6 +105,6 @@ The tap publishes message content **unmasked**. When you enable it:
 - [ ] Secrets are not in git; the sample values in this repository's `.env` are not used
 - [ ] Narrow `CLIENT_PERMISSIONS` for the instances that need them
 - [ ] Tap disabled, or protected by a key, TLS and network isolation
-- [ ] Ports restricted by a firewall (`MAX_CONNECTIONS` offers no protection)
+- [ ] Ports restricted by a firewall, and `MAX_CONNECTIONS` suits your needs
 - [ ] `CONNECTION_TIMEOUT` suits your needs and is not `30`
 - [ ] [Known limitations](./troubleshooting.md#known-limitations) reviewed

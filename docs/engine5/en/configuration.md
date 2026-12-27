@@ -19,7 +19,7 @@ Boolean settings accept `true/false`, `1/0`, `yes/no`, `on/off` and
 |---|---|---|
 | `E5_PORT` | `3535` | Broker port |
 | `CONNECTION_TIMEOUT` | `86400` | **Total** lifetime of a connection in seconds. It closes when time is up, even if active |
-| `MAX_CONNECTIONS` | `1000` | Maximum connections. Currently [has no effect](./troubleshooting.md#known-limitations) |
+| `MAX_CONNECTIONS` | `1000` | Maximum simultaneous connections; any beyond that are closed at once. Has no effect up to `0.0.19-alpha` |
 
 > `.env.example` sets `CONNECTION_TIMEOUT=30`, which drops every connection after
 > 30 seconds. Raise it if you copied that file.
