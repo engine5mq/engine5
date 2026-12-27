@@ -103,7 +103,7 @@ the response was sent with `isError=true`, and omitted when false.
 | `CLIENT_CONNECTING` | New incoming connection |
 | `CLIENT_CONNECTED` | Client connected |
 | `CLIENT_CLOSING` / `CLIENT_CLOSED` | Connection closing / closed |
-| `CLIENT_RENAMED` | A connection that has not sent `CONNECT` yet got a temporary name. Does **not** separate clients sharing an `InstanceId` |
+| `CLIENT_RENAMED` | The `InstanceId` was in use, so the client got a new name; the requested one is in `err` |
 | `AUTH_OK` / `AUTH_REJECTED` | Authentication result |
 | `CLIENT_LISTEN` | Client started listening to a subject |
 | `EVENT_RECEIVED` | Client sent an event |
@@ -158,7 +158,7 @@ go run ./cmd/e5-tap -raw | jq
 
 ```
 16:17:44.288  INFO   CLIENT_CONNECTING   remote=[::1]:45610  Incoming connection
-16:17:44.289  WARN   CLIENT_RENAMED      instance=6240463f-...  Duplicate instance name, renamed
+16:17:44.289  WARN   CLIENT_RENAMED      instance=users-service-1-6240463f-... err=old=users-service-1  Duplicate instance name, renamed
 16:17:44.289  INFO   EVENT_DELIVERED     instance=users-service-1 subject=user.created  Event delivered to client
 16:17:44.289  INFO   CLIENT_CLOSING      instance=6240463f-...  Connection closed by client
 ```

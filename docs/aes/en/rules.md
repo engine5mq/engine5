@@ -138,7 +138,8 @@ groups are still tracked by `rules`. Even if the `EVENT_RECEIVED` log is lost,
 `EVENT_DELIVERED` to the group is tracked by the target rule.
 `target_instance` only affects retries; the broker performs the initial
 dispatch. Pinning an instance requires the client to connect with a unique
-`instanceId`; the broker does not prevent duplicate names.
+`instanceId`; if the name is in use, the broker gives the new
+connection another name and `target_instance` does not match it.
 
 A lost tap event or a broker delay longer than `delivery_grace` can resend an
 event that was already delivered. Treat `originalMessageId`-based idempotency

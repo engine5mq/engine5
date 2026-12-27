@@ -61,8 +61,9 @@ On success the broker replies:
 
 - If `InstanceId` is empty, the broker generates a UUID and returns it.
 - If `InstanceGroup` is empty, the group is the `InstanceId` you sent.
-- Do not use the same `InstanceId` for two connections; see
-  [known limitations](./troubleshooting.md#known-limitations).
+- If the `InstanceId` is in use, the new connection gets a name such as
+  `users-service-1-<uuid>`. The name in `CONNECT_SUCCESS` is always the valid one.
+- Sending `CONNECT` again while connected does not change the name or group.
 - Failed authentication is meant to return `CONNECT_ERROR`, but in the current
   version it does not reach the client; the connection closes without a reply.
   Use a connection timeout in the client anyway.

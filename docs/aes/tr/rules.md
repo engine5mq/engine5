@@ -129,7 +129,8 @@ bakılmaz; diğer gruplar `rules` ile takip edilmeye devam eder. `EVENT_RECEIVED
 logu kaçırılsa bile gruba gelen `EVENT_DELIVERED` hedef kuralıyla takip edilir.
 `target_instance` yalnızca retry'ları etkiler; ilk dağıtımı broker yapar.
 Sabit bir instance hedeflemek için client'ın tekil bir `instanceId` ile
-bağlanması gerekir; broker çakışan isimleri engellemez.
+bağlanması gerekir; ad kullanımdaysa broker yeni bağlantıya
+başka bir ad verir ve `target_instance` onu bulamaz.
 
 Tap kaybı veya `delivery_grace` süresinden uzun broker gecikmesi, teslim edilmiş
 bir event'in tekrar gönderilmesine yol açabilir. Tüketicide `originalMessageId`

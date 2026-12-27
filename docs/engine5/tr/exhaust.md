@@ -111,7 +111,7 @@ ile gönderildiyse olaya `"isError": true` alanı eklenir (false ise alan yazıl
 | `CLIENT_CONNECTING` | Yeni bağlantı geldi |
 | `CLIENT_CONNECTED` | Client bağlandı |
 | `CLIENT_CLOSING` / `CLIENT_CLOSED` | Bağlantı kapanıyor / kapandı |
-| `CLIENT_RENAMED` | Henüz `CONNECT` göndermemiş bağlantıya geçici ad verildi. Aynı `InstanceId` ile bağlananları **ayırmaz** |
+| `CLIENT_RENAMED` | `InstanceId` kullanımda olduğu için client'a yeni ad verildi; istenen ad `err` alanındadır |
 | `AUTH_OK` / `AUTH_REJECTED` | Kimlik doğrulama sonucu |
 | `CLIENT_LISTEN` | Client bir subject dinlemeye başladı |
 | `EVENT_RECEIVED` | Client event gönderdi |
@@ -166,7 +166,7 @@ go run ./cmd/e5-tap -raw | jq
 
 ```
 16:17:44.288  INFO   CLIENT_CONNECTING   remote=[::1]:45610  Incoming connection
-16:17:44.289  WARN   CLIENT_RENAMED      instance=6240463f-...  Duplicate instance name, renamed
+16:17:44.289  WARN   CLIENT_RENAMED      instance=users-service-1-6240463f-... err=old=users-service-1  Duplicate instance name, renamed
 16:17:44.289  INFO   EVENT_DELIVERED     instance=users-service-1 subject=user.created  Event delivered to client
 16:17:44.289  INFO   CLIENT_CLOSING      instance=6240463f-...  Connection closed by client
 ```

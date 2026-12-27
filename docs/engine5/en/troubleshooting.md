@@ -17,7 +17,6 @@ logging by default. To watch the whole stream, use [e5-tap](./exhaust.md).
 | `rate limit exceeded` | Raise `rate_limit`; `0` rejects everything |
 | `permission denied for action` | Check the permission and subject in `CLIENT_PERMISSIONS` |
 | Event does not arrive | Look for `EVENT_NO_LISTENER` in the log; the subject must match exactly |
-| An instance stopped receiving events | Another client with the same `InstanceId` may have disconnected |
 | One instance gets all of a group's events | Expected; see [event flow](./protocol.md#event-flow) |
 
 To test TLS from outside:
@@ -34,12 +33,13 @@ These apply to the current source code. Images up to and including
 - `MAX_CONNECTIONS` has no effect.
 - An unanswered request keeps one CPU core busy.
 - A connection that fails authentication hangs instead of closing.
+- When one of two clients sharing an `InstanceId` closes, the other stops
+  receiving messages too. Give every instance a unique `InstanceId`.
 
 | Limitation | Effect | Recommendation |
 |---|---|---|
 | Healthcheck does not work | The code has no `--health-check` option; the command tries to start a second broker and fails. The container appears `unhealthy` | Disable the healthcheck or use a TCP port check |
 | `CONNECT_ERROR` does not reach the client | A rejected client is not told why; the connection closes without a reply | Look for `AUTH_REJECTED` in the broker log |
-| Duplicate `InstanceId` is not prevented | Both connections use the name; when one closes, the other stops receiving messages too | Give every instance a unique `InstanceId` |
 | Messages are not persistent | Messages are lost when the broker stops or nobody listens | Use [AES](../../aes/en/README.md) for important events |
 | A slow client may lose messages | Each client has a send queue of 100 messages; when full, new ones are dropped. The exhaust still shows `EVENT_DELIVERED` | Watch for `INTERNAL_ERROR` and `write queue full` in the logs |
 | No broker timeout for requests | An unanswered request stays in the broker's memory even after the requester gives up | Make receivers answer every request |

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,11 +16,12 @@ import (
 type ConnectedClient struct {
 	instanceName      string
 	connection        net.Conn
-	died              bool
+	died              atomic.Bool
+	subjectsMu        sync.RWMutex // listeningSubjects'i korur
 	listeningSubjects map[string]bool
 	operator          *MessageOperator
-	writing           bool
 	writeQueue        chan []byte
+	done              chan struct{} // bağlantı bitince kapanır, WriterLoop'u durdurur
 	instanceGroup     string
 	authClient        *AuthenticatedClient
 }
@@ -30,9 +33,21 @@ func (connCl *ConnectedClient) SetOperator(operator *MessageOperator) {
 
 func (connCl *ConnectedClient) SetConnection(conn net.Conn) {
 	connCl.connection = conn
-	connCl.writing = false
 	connCl.listeningSubjects = map[string]bool{}
 
+}
+
+// setIdentity, client'ın adını ve grubunu belirler. Client listeye girdikten
+// sonra çağrılmamalıdır.
+func (connCl *ConnectedClient) setIdentity(name, group string) {
+	if group == "" {
+		group = name
+	}
+	if name == "" {
+		name = uuid.NewString()
+	}
+	connCl.instanceName = name
+	connCl.instanceGroup = group
 }
 
 func (connCl *ConnectedClient) BeSureConnection(payload Payload) {
@@ -93,20 +108,13 @@ func (connCl *ConnectedClient) BeSureConnection(payload Payload) {
 		}
 	}
 
-	// aynı olan instance idleri
-	if CtConnect == payload.Command && payload.InstanceId != "" {
-		connCl.instanceName = payload.InstanceId
+	if connCl.operator != nil {
+		connCl.operator.addConnectedClient(connCl, payload.InstanceId, payload.InstanceGroup)
 	} else {
-		connCl.instanceName = uuid.NewString()
+		connCl.setIdentity(payload.InstanceId, payload.InstanceGroup)
 	}
-
-	if payload.InstanceGroup == "" {
-		connCl.instanceGroup = payload.InstanceId
-	} else {
-		connCl.instanceGroup = payload.InstanceGroup
-	}
-	backPayload := Payload{Command: CtConnectSuccess, InstanceId: connCl.instanceName, InstanceGroup: payload.InstanceGroup}
-	connCl.died = false
+	backPayload := Payload{Command: CtConnectSuccess, InstanceId: connCl.instanceName, InstanceGroup: connCl.instanceGroup}
+	connCl.died.Store(false)
 	connCl.Write(backPayload)
 	if connCl.operator != nil && connCl.operator.exhaust != nil {
 		connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientConnected, Instance: connCl.instanceName, Group: connCl.instanceGroup, Msg: "Client connected"})
@@ -173,7 +181,7 @@ func (connCl *ConnectedClient) Write(pl Payload) {
 }
 
 func (connCl *ConnectedClient) queuePayload(pl Payload) error {
-	if connCl == nil || connCl.connection == nil || connCl.died || connCl.writeQueue == nil {
+	if connCl == nil || connCl.connection == nil || connCl.died.Load() || connCl.writeQueue == nil {
 		return fmt.Errorf("client is not connected")
 	}
 
@@ -190,18 +198,21 @@ func (connCl *ConnectedClient) queuePayload(pl Payload) error {
 	}
 }
 
+// WriterLoop, kuyruktaki mesajları sokete yazar; bağlantı bitince döner.
 func (connCl *ConnectedClient) WriterLoop() {
-	ct := 0
 	for {
-		for v := range connCl.writeQueue {
+		select {
+		case data := <-connCl.writeQueue:
 			// Length-prefix zaten toMsgPak() içinde eklendi
-			connCl.connection.Write(v)
-			ct++
-			// println("Write count: (" + connCl.instanceName + ") " + strconv.Itoa(ct))
+			if _, err := connCl.connection.Write(data); err != nil {
+				// Soketi kapatmak ReaderLoop'u da sonlandırır.
+				connCl.connection.Close()
+				return
+			}
+		case <-connCl.done:
+			return
 		}
 	}
-	// pl := connCl.readPayload()
-
 }
 
 func (connCl *ConnectedClient) ReaderLoop() {
@@ -289,7 +300,7 @@ func (connCl *ConnectedClient) ReaderLoop() {
 			connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindParseError, Instance: connCl.instanceName, Msg: "Error while parsing payload", Err: err2.Error()})
 		} else {
 			connCl.ReviewPayload(pl)
-			if connCl.died {
+			if connCl.died.Load() {
 				break
 			}
 		}
@@ -297,29 +308,31 @@ func (connCl *ConnectedClient) ReaderLoop() {
 }
 
 func (connCl *ConnectedClient) Listen(subjectName string) {
+	connCl.subjectsMu.Lock()
+	defer connCl.subjectsMu.Unlock()
 	connCl.listeningSubjects[subjectName] = true
 }
 
 func (connCl *ConnectedClient) IsListening(subjectName string) bool {
-
-	var hasSubject, hasKey = connCl.listeningSubjects[subjectName]
-	return hasKey && hasSubject
+	connCl.subjectsMu.RLock()
+	defer connCl.subjectsMu.RUnlock()
+	return connCl.listeningSubjects[subjectName]
 }
 
 /**
 * Client bağlantısını sonlandırır
  */
 func (connCl *ConnectedClient) Die() {
-	if connCl == nil || connCl.connection == nil || connCl.died {
+	if connCl == nil || connCl.connection == nil || connCl.died.Load() {
 		return
 	}
 
 	defer connCl.connection.Close()
 	if connCl.operator != nil {
-		defer connCl.operator.removeConnectedClient(connCl.instanceName)
+		defer connCl.operator.removeConnectedClient(connCl)
 		if connCl.operator.exhaust != nil {
 			defer connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientClosed, Instance: connCl.instanceName, Msg: "Client has been closed"})
 		}
 	}
-	connCl.died = true
+	connCl.died.Store(true)
 }

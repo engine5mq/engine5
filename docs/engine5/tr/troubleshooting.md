@@ -17,7 +17,6 @@ varsayılan olarak kapatır. Tüm akışı izlemek için [e5-tap](./exhaust.md) 
 | `rate limit exceeded` | `rate_limit` değerini yükseltin; `0` her şeyi reddeder |
 | `permission denied for action` | `CLIENT_PERMISSIONS` içindeki izin ve subject'i kontrol edin |
 | Event ulaşmıyor | Logda `EVENT_NO_LISTENER` arayın; subject birebir aynı olmalı |
-| Bir instance event almayı bıraktı | Aynı `InstanceId` ile bağlanan başka bir client kapanmış olabilir |
 | Gruptaki tek instance tüm event'leri alıyor | Beklenen davranış; bkz. [event akışı](./protocol.md#event-akışı) |
 
 TLS'i dışarıdan denemek için:
@@ -34,12 +33,13 @@ Güncel kaynak kod için geçerlidir. `0.0.19-alpha` ve önceki imajlarda ayrıc
 - `MAX_CONNECTIONS` etkisizdir.
 - Cevaplanmayan bir istek, bir CPU çekirdeğini sürekli meşgul eder.
 - Kimlik doğrulaması başarısız olan bağlantı kapanmaz, askıda kalır.
+- Aynı `InstanceId` ile bağlanan iki client'tan biri kapanınca diğeri de mesaj
+  alamaz. Her instance'a benzersiz bir `InstanceId` verin.
 
 | Kısıt | Etkisi | Öneri |
 |---|---|---|
 | Healthcheck çalışmaz | `--health-check` parametresi kodda yok; komut ikinci bir broker başlatmayı dener ve hata verir. Container `unhealthy` görünür | Healthcheck'i kapatın veya TCP port kontrolü kullanın |
 | `CONNECT_ERROR` client'a ulaşmaz | Reddedilen client nedenini öğrenemez, bağlantı cevapsız kapanır | Broker logunda `AUTH_REJECTED` arayın |
-| Aynı `InstanceId` engellenmez | İki bağlantı da aynı adı kullanır; biri kapanınca diğeri de mesaj alamaz | Her instance'a benzersiz `InstanceId` verin |
 | Mesajlar kalıcı değildir | Broker kapanınca veya dinleyici yoksa mesaj kaybolur | Önemli event'ler için [AES](../../aes/tr/README.md) kullanın |
 | Yavaş client mesaj kaybedebilir | Client başına gönderim kuyruğu 100 mesajdır; doluysa yeni mesaj düşer. Exhaust'ta yine de `EVENT_DELIVERED` görünür | `INTERNAL_ERROR` ve `write queue full` loglarını izleyin |
 | Request için broker timeout'u yok | Cevaplanmayan istek, isteyen vazgeçse bile broker'ın belleğinde kalır | Alıcılar her isteğe cevap versin |

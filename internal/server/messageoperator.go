@@ -2,6 +2,7 @@ package server
 
 import (
 	"log/slog"
+	"sync"
 
 	"github.com/google/uuid"
 )
@@ -22,12 +23,14 @@ type InstanceGroupIndexSelection struct {
 }
 
 type MessageOperator struct {
+	// instancesMu, instances listesini korur. Listedeki clientların adı ve grubu
+	// değişmez. Okuyanlar connectedInstances kullanır.
+	instancesMu                   sync.RWMutex
 	instances                     []*ConnectedClient
 	waiting                       chan Message
 	requestGate                   chan *RequestGateObject
 	ongoingRequests               map[string]*OngoingRequest
 	instanceGroupSelectionIndexes map[string]*InstanceGroupIndexSelection
-	clientConnectionQueue         *TaskQueue
 	authConfig                    *AuthConfig
 	exhaust                       *Exhaust
 }
@@ -86,7 +89,7 @@ func (op *MessageOperator) routeRequest(requester *ConnectedClient, message *Mes
 	}
 
 	var relatedInstances []*ConnectedClient
-	for _, instance := range op.instances {
+	for _, instance := range op.connectedInstances() {
 		if instance == nil {
 			continue
 		}
@@ -142,33 +145,49 @@ func (op *MessageOperator) respondRequest(messageIncoming Message) {
 	op.requestGate <- &RequestGateObject{responseMessage: &messageIncoming}
 }
 
-// addConnectedClient adds a new client, ensuring unique instance names.
-func (op *MessageOperator) addConnectedClient(client *ConnectedClient) {
-	op.clientConnectionQueue.Enqueue(func() {
-		for _, existInstance := range op.instances {
-			if client.instanceName == existInstance.instanceName {
-				oldName := client.instanceName
-				client.instanceName = client.instanceName + uuid.NewString()
-				op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindClientRenamed, Instance: client.instanceName, Msg: "Duplicate instance name, renamed", Err: "old=" + oldName})
-			}
-		}
-		op.instances = append(op.instances, client)
-	})
-
+// connectedInstances, o anki client listesini döner. Liste yerinde
+// değiştirilmediği için kilitsiz gezilebilir.
+func (op *MessageOperator) connectedInstances() []*ConnectedClient {
+	op.instancesMu.RLock()
+	defer op.instancesMu.RUnlock()
+	return op.instances
 }
 
-// removeConnectedClient removes a client by its instance name.
-func (op *MessageOperator) removeConnectedClient(clientId string) {
-	op.clientConnectionQueue.Enqueue(func() {
+// addConnectedClient, CONNECT gönderen client'a adını ve grubunu verip listeye
+// ekler. Ad boşsa UUID üretilir, kullanımdaysa sonuna UUID eklenir. Zaten
+// listede olan client'ın adı ve grubu değişmez.
+func (op *MessageOperator) addConnectedClient(client *ConnectedClient, name, group string) {
+	op.instancesMu.Lock()
+	defer op.instancesMu.Unlock()
 
-		var instances []*ConnectedClient
-		for _, inst := range op.instances {
-			if inst.instanceName != clientId {
-				instances = append(instances, inst)
-			}
+	taken := false
+	for _, instance := range op.instances {
+		if instance == client {
+			return
 		}
-		op.instances = instances
-	})
+		taken = taken || instance.instanceName == name
+	}
+
+	client.setIdentity(name, group)
+	if name != "" && taken {
+		client.instanceName = name + "-" + uuid.NewString()
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindClientRenamed, Instance: client.instanceName, Group: client.instanceGroup, Msg: "Duplicate instance name, renamed", Err: "old=" + name})
+	}
+	op.instances = append(op.instances, client)
+}
+
+// removeConnectedClient, yalnızca verilen client'ı listeden çıkarır.
+func (op *MessageOperator) removeConnectedClient(client *ConnectedClient) {
+	op.instancesMu.Lock()
+	defer op.instancesMu.Unlock()
+
+	instances := make([]*ConnectedClient, 0, len(op.instances))
+	for _, instance := range op.instances {
+		if instance != client {
+			instances = append(instances, instance)
+		}
+	}
+	op.instances = instances
 }
 
 // addEvent queues an event message.
@@ -184,7 +203,7 @@ func (op *MessageOperator) PublishEventMessage(msg Message) {
 	}
 	sentGroups := make(map[string]bool)
 	delivered := false
-	for _, instance := range op.instances {
+	for _, instance := range op.connectedInstances() {
 		if instance == nil {
 			continue
 		}
@@ -218,8 +237,8 @@ func (op *MessageOperator) PublishEventMessage(msg Message) {
 // instance (if connected) first.
 func (op *MessageOperator) retryCandidates(msg Message) []*ConnectedClient {
 	var preferred, others []*ConnectedClient
-	for _, instance := range op.instances {
-		if instance == nil || instance.died || instance.connection == nil ||
+	for _, instance := range op.connectedInstances() {
+		if instance == nil || instance.died.Load() || instance.connection == nil ||
 			instance.instanceGroup != msg.targetInstanceGroupName || !instance.IsListening(msg.targetSubjectName) {
 			continue
 		}

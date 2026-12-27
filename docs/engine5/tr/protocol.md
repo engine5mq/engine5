@@ -61,8 +61,9 @@ Başarılıysa cevap gelir:
 
 - `InstanceId` boşsa broker bir UUID üretir ve cevapta döner.
 - `InstanceGroup` boşsa grup, gönderilen `InstanceId` olur.
-- Aynı `InstanceId` iki bağlantıda kullanılmamalıdır; bkz.
-  [bilinen kısıtlar](./troubleshooting.md#bilinen-kısıtlar).
+- `InstanceId` kullanımdaysa yeni bağlantı `users-service-1-<uuid>` gibi bir ad
+  alır. Geçerli ad her zaman `CONNECT_SUCCESS` içindekidir.
+- Bağlıyken yeniden gönderilen `CONNECT` adı ve grubu değiştirmez.
 - Kimlik doğrulama başarısızsa `CONNECT_ERROR` tasarlanmıştır, ancak mevcut
   sürümde client'a ulaşmaz; bağlantı cevapsız kapanır. Client'ta yine de bağlantı
   timeout'u kullanın.

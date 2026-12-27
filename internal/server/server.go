@@ -64,7 +64,6 @@ func Run() {
 		ongoingRequests:               make(map[string]*OngoingRequest),
 		requestGate:                   make(chan *RequestGateObject, 100),
 		instanceGroupSelectionIndexes: make(map[string]*InstanceGroupIndexSelection),
-		clientConnectionQueue:         NewTaskQueue(1),
 		authConfig:                    authConfig,
 		exhaust:                       exhaust,
 	}
@@ -111,15 +110,16 @@ func serve(ln net.Listener, op *MessageOperator, maxConnections int, connectionT
 
 // handleConnection, bağlantı bitene kadar bloklanır ve soketi kapatır.
 func handleConnection(conn net.Conn, op *MessageOperator) {
-	var connCl = ConnectedClient{
-		died:       true,
+	connCl := &ConnectedClient{
 		writeQueue: make(chan []byte, 100),
+		done:       make(chan struct{}),
 		authClient: nil, // Sonradan atanacak
 	}
+	connCl.died.Store(true) // CONNECT tamamlanınca false olur
 
 	// Create authenticated wrapper
 	authClient := &AuthenticatedClient{
-		ConnectedClient: &connCl,
+		ConnectedClient: connCl,
 		IsAuth:          false,
 	}
 
@@ -130,10 +130,10 @@ func handleConnection(conn net.Conn, op *MessageOperator) {
 	connCl.authClient = authClient
 	connCl.SetConnection(conn)
 	connCl.SetOperator(op)
-	op.addConnectedClient(&connCl)
 
 	// Die, CONNECT tamamlanmamışsa soketi kapatmaz; burada her durumda kapatılır.
 	defer conn.Close()
+	defer close(connCl.done)
 	go connCl.WriterLoop()
 	connCl.ReaderLoop()
 }
