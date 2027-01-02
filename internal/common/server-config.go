@@ -35,6 +35,7 @@ type ServerConfig struct {
 	EnableTLS            bool
 	MaxConnections       int
 	ConnectionTimeoutSec int
+	MaxMessageSize       int // byte
 	TLS                  ServerTLSSettings
 	Auth                 ServerAuthSettings
 	Exhaust              ServerExhaustSettings
@@ -60,6 +61,7 @@ func ReadServerConfigFromEnv() *ServerConfig {
 		EnableTLS:            enableTLS,
 		MaxConnections:       EnvIntOr(EnvMaxConnections, 1000),
 		ConnectionTimeoutSec: EnvIntOr(EnvConnectionTimeout, 86400),
+		MaxMessageSize:       EnvIntOr(EnvMaxMessageSize, 16<<20),
 		TLS: ServerTLSSettings{
 			CertFile:    EnvOr(EnvTLSCertFile, "server.crt"),
 			KeyFile:     EnvOr(EnvTLSKeyFile, "server.key"),

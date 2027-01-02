@@ -68,8 +68,7 @@ func (p *testPeer) expect(t *testing.T, command string) {
 
 func TestConnectionTimeoutStartsAgainWithEveryMessage(t *testing.T) {
 	op := &MessageOperator{
-		waiting: make(chan Message), clientConnectionQueue: NewTaskQueue(1),
-		haveNewRequests: make(chan struct{}, 1), exhaust: &Exhaust{queue: make(chan ExhaustEvent, 1000)},
+		waiting: make(chan Message), exhaust: &Exhaust{queue: make(chan ExhaustEvent, 1000)},
 		authConfig: &AuthConfig{AuthSecret: []byte("secret"), RequireAuth: true, AllowedClients: map[string]ClientPermissions{
 			"default": {CanPublish: true, CanSubscribe: true, AllowedSubjects: []string{"*"}, RateLimit: 60}}},
 	}
@@ -79,16 +78,7 @@ func TestConnectionTimeoutStartsAgainWithEveryMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			conn.SetDeadline(time.Now().Add(testIdleTimeout))
-			handleConnection(conn, op, testIdleTimeout)
-		}
-	}()
+	go serve(listener, op, 10, testIdleTimeout)
 
 	address := listener.Addr().String()
 	sender := connectPeer(t, address, "sender")

@@ -2,21 +2,28 @@ package server
 
 import (
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
+)
+
+const (
+	// requestTimeout, broker'ın bir isteğin cevabını en fazla ne kadar beklediğidir.
+	requestTimeout       = 5 * time.Minute
+	requestSweepInterval = 30 * time.Second
 )
 
 type RequestGateObject struct {
 	by              *ConnectedClient
 	requestMessage  *Message
 	responseMessage *Message
-	rescan          bool
 }
 
 type OngoingRequest struct {
 	targetInstance *ConnectedClient
-	requestMessage *Message
-	sent           bool
+	subject        string
+	expiresAt      time.Time
 }
 
 type InstanceGroupIndexSelection struct {
@@ -24,24 +31,17 @@ type InstanceGroupIndexSelection struct {
 }
 
 type MessageOperator struct {
+	// instancesMu, instances listesini korur. Listedeki clientların adı ve grubu
+	// değişmez. Okuyanlar connectedInstances kullanır.
+	instancesMu                   sync.RWMutex
 	instances                     []*ConnectedClient
 	waiting                       chan Message
 	requestGate                   chan *RequestGateObject
 	ongoingRequests               map[string]*OngoingRequest
 	instanceGroupSelectionIndexes map[string]*InstanceGroupIndexSelection
-	clientConnectionQueue         *TaskQueue
 	authConfig                    *AuthConfig
-	haveNewRequests               chan struct{} // bool yerine struct{} kullan
+	maxMessageSize                int // byte; 0 ise defaultMaxMessageSize
 	exhaust                       *Exhaust
-}
-
-func (op *MessageOperator) rescanRequestsForClient(connCl *ConnectedClient) {
-
-	select {
-	case op.haveNewRequests <- struct{}{}:
-	default:
-		// Zaten bir signal var, yeni signal gerekmiyor
-	}
 }
 
 // LoopMessages listens for event messages and publishes them.
@@ -51,115 +51,123 @@ func (op *MessageOperator) LoopMessages() {
 	}
 }
 
-// LoopRequests handles distributing responses and received requests.
+// LoopRequests, requestGate'e gelen istek ve cevapları sırayla işler ve
+// cevaplanmayan eski istekleri düzenli olarak temizler. ongoingRequests'e
+// yalnızca bu goroutine erişir.
 func (op *MessageOperator) LoopRequests() {
+	ticker := time.NewTicker(requestSweepInterval)
+	defer ticker.Stop()
 	for {
-		<-op.haveNewRequests // Signal bekle
-
-		// Varsa ekstra sinyalleri temizle (coalescing)
-		for len(op.haveNewRequests) > 0 {
-			<-op.haveNewRequests
-		}
-
-		// Tüm istekleri işle
-		for {
-			op.DistrubuteReceivedRequests()
-			op.DistrubuteResponses()
-			if len(op.ongoingRequests) == 0 {
-				break
+		select {
+		case incoming, ok := <-op.requestGate:
+			if !ok {
+				return
 			}
+			op.handleRequestGate(incoming)
+		case now := <-ticker.C:
+			op.sweepRequests(now)
 		}
 	}
 }
 
-// İstekleri cevaplayan clientlerden gelen response isteği yapan clientlere geri yollanır.
-func (op *MessageOperator) DistrubuteResponses() {
-	select {
-	case incomingMessage, ok := <-op.requestGate:
-		if !ok || incomingMessage == nil {
-			return
-		}
-		if incomingMessage.requestMessage != nil {
-			op.ongoingRequests[incomingMessage.requestMessage.id] = &OngoingRequest{
-				targetInstance: incomingMessage.by,
-				requestMessage: incomingMessage.requestMessage,
-			}
-		} else if incomingMessage.responseMessage != nil {
-			messageIncoming := incomingMessage.responseMessage
-			ongoingReq, exists := op.ongoingRequests[messageIncoming.ResponseOfMessageId]
-			if exists && ongoingReq.targetInstance != nil {
-				ongoingReq.targetInstance.Write(Payload{
-					Command:             CtResponse,
-					Content:             messageIncoming.content,
-					Subject:             messageIncoming.targetSubjectName,
-					ResponseOfMessageId: messageIncoming.ResponseOfMessageId,
-					IsError:             messageIncoming.isError,
-				})
-				op.exhaust.Emit(ExhaustEvent{Level: slog.LevelDebug, Kind: KindResponseDelivered, Instance: ongoingReq.targetInstance.instanceName, Subject: messageIncoming.targetSubjectName, MessageId: messageIncoming.ResponseOfMessageId, Content: messageIncoming.content, IsError: messageIncoming.isError, Msg: "Response delivered to requester"})
-				// TODO: tamamlandıysa (ya da bilgi verilmemişse) sil, tamamlanmadıysa akıtmaya devam et
-				// if messageIncoming.completed
-				delete(op.ongoingRequests, messageIncoming.ResponseOfMessageId)
-			}
-		}
-	default:
-		// Non-blocking select
-	}
-}
-
-// Alınan istekleri kenara koyar ve ilgili clientlara isteği gönderir
-func (op *MessageOperator) DistrubuteReceivedRequests() {
-	for id, or := range op.ongoingRequests {
-		if or == nil || or.targetInstance == nil || or.sent {
+// sweepRequests, isteyeni kopmuş veya süresi dolmuş istekleri siler. Süresi
+// dolanlarda isteyene RESPONSE_ERROR gönderir.
+func (op *MessageOperator) sweepRequests(now time.Time) {
+	for id, request := range op.ongoingRequests {
+		requester := request.targetInstance
+		if requester.died.Load() {
+			delete(op.ongoingRequests, id)
 			continue
 		}
-		message := or.requestMessage
-		pl := Payload{
-			Command:   CtRequest,
-			Content:   message.content,
-			MessageId: message.id,
-			Subject:   message.targetSubjectName,
+		if now.Before(request.expiresAt) {
+			continue
 		}
-		iSelectionMappingKey := message.targetSubjectName + "_" + message.targetInstanceGroupName
+		delete(op.ongoingRequests, id)
+		requester.Write(Payload{
+			Command:             CtResponseError,
+			Content:             "The request was not answered in time.",
+			Subject:             request.subject,
+			ResponseErrorSide:   CtResponseErrorSideE5,
+			ResponseOfMessageId: id,
+		})
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindInternalError, Instance: requester.instanceName, Subject: request.subject, MessageId: id, Msg: "Request was not answered in time"})
+	}
+}
 
-		var relatedInstances []*ConnectedClient
-		for _, instance := range op.instances {
-			if instance == nil {
-				continue
-			}
-			hasSubject := instance.IsListening(message.targetSubjectName)
-			filteringInstanceGroup := (message.targetInstanceGroupName == "") || message.targetInstanceGroupName == instance.instanceGroup
-			if hasSubject && filteringInstanceGroup {
-				relatedInstances = append(relatedInstances, instance)
-			}
+func (op *MessageOperator) handleRequestGate(incoming *RequestGateObject) {
+	switch {
+	case incoming == nil:
+		return
+	case incoming.requestMessage != nil:
+		op.routeRequest(incoming.by, incoming.requestMessage)
+	case incoming.responseMessage != nil:
+		op.deliverResponse(incoming.responseMessage)
+	}
+}
+
+// deliverResponse, isteği cevaplayan clienttan gelen cevabı isteği yapan cliente iletir.
+func (op *MessageOperator) deliverResponse(message *Message) {
+	ongoingReq, exists := op.ongoingRequests[message.ResponseOfMessageId]
+	if !exists || ongoingReq.targetInstance == nil {
+		return
+	}
+	ongoingReq.targetInstance.Write(Payload{
+		Command:             CtResponse,
+		Content:             message.content,
+		Subject:             message.targetSubjectName,
+		ResponseOfMessageId: message.ResponseOfMessageId,
+		IsError:             message.isError,
+	})
+	op.exhaust.Emit(ExhaustEvent{Level: slog.LevelDebug, Kind: KindResponseDelivered, Instance: ongoingReq.targetInstance.instanceName, Subject: message.targetSubjectName, MessageId: message.ResponseOfMessageId, Content: message.content, IsError: message.isError, Msg: "Response delivered to requester"})
+	// TODO: tamamlandıysa (ya da bilgi verilmemişse) sil, tamamlanmadıysa akıtmaya devam et
+	// if message.completed
+	delete(op.ongoingRequests, message.ResponseOfMessageId)
+}
+
+// routeRequest, isteği uygun clientlardan birine yollar; uygun client yoksa
+// isteği yapana RESPONSE_ERROR döner.
+func (op *MessageOperator) routeRequest(requester *ConnectedClient, message *Message) {
+	if requester == nil {
+		return
+	}
+
+	var relatedInstances []*ConnectedClient
+	for _, instance := range op.connectedInstances() {
+		if instance == nil {
+			continue
 		}
-
-		if len(relatedInstances) > 0 {
-			isi := op.SelectIndex(iSelectionMappingKey, len(relatedInstances))
-			instance := relatedInstances[isi]
-			instance.Write(pl)
-			or.sent = true
-			op.exhaust.Emit(ExhaustEvent{Level: slog.LevelDebug, Kind: KindRequestRouted, Instance: instance.instanceName, Subject: message.targetSubjectName, MessageId: message.id, Content: message.content, Msg: "Request routed to client"})
-		} else {
-			or.targetInstance.Write(Payload{
-				Command:             CtResponseError,
-				Content:             "No clients matching the criteria were found.",
-				ResponseErrorSide:   CtResponseErrorSideClient,
-				ResponseOfMessageId: message.id,
-			})
-			op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindRequestNoTarget, Subject: message.targetSubjectName, MessageId: message.id, Msg: "No client matched the request criteria"})
-			delete(op.ongoingRequests, id)
-		}
-
-		if !or.sent {
-			or.targetInstance.Write(Payload{
-				Command:             CtResponseError,
-				Content:             "No clients matching the criteria were found. Check if there are any clients listening the subject and matching the instance group.",
-				ResponseErrorSide:   CtResponseErrorSideClient,
-				ResponseOfMessageId: message.id,
-			})
-			delete(op.ongoingRequests, id)
+		hasSubject := instance.IsListening(message.targetSubjectName)
+		filteringInstanceGroup := (message.targetInstanceGroupName == "") || message.targetInstanceGroupName == instance.instanceGroup
+		if hasSubject && filteringInstanceGroup {
+			relatedInstances = append(relatedInstances, instance)
 		}
 	}
+
+	if len(relatedInstances) == 0 {
+		requester.Write(Payload{
+			Command:             CtResponseError,
+			Content:             "No clients matching the criteria were found. Check if there are any clients listening the subject and matching the instance group.",
+			ResponseErrorSide:   CtResponseErrorSideClient,
+			ResponseOfMessageId: message.id,
+		})
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindRequestNoTarget, Subject: message.targetSubjectName, MessageId: message.id, Msg: "No client matched the request criteria"})
+		return
+	}
+
+	op.ongoingRequests[message.id] = &OngoingRequest{
+		targetInstance: requester,
+		subject:        message.targetSubjectName,
+		expiresAt:      time.Now().Add(requestTimeout),
+	}
+	isi := op.SelectIndex(message.targetSubjectName+"_"+message.targetInstanceGroupName, len(relatedInstances))
+	instance := relatedInstances[isi]
+	instance.Write(Payload{
+		Command:   CtRequest,
+		Content:   message.content,
+		MessageId: message.id,
+		Subject:   message.targetSubjectName,
+	})
+	op.exhaust.Emit(ExhaustEvent{Level: slog.LevelDebug, Kind: KindRequestRouted, Instance: instance.instanceName, Subject: message.targetSubjectName, MessageId: message.id, Content: message.content, Msg: "Request routed to client"})
 }
 
 // SelectIndex returns the next index for round-robin selection.
@@ -176,17 +184,7 @@ func (op *MessageOperator) SelectIndex(mappingName string, maxLength int) int {
 
 // addRequest queues a new request.
 func (op *MessageOperator) addRequest(message Message, clientRequesting *ConnectedClient) {
-	// Goroutine'ları basitleştir
-
 	op.requestGate <- &RequestGateObject{by: clientRequesting, requestMessage: &message}
-
-	// Non-blocking signal gönder
-	select {
-	case op.haveNewRequests <- struct{}{}:
-	default:
-		// Zaten bir signal var, yeni signal gerekmiyor
-	}
-
 }
 
 // respondRequest queues a response to a request.
@@ -194,34 +192,49 @@ func (op *MessageOperator) respondRequest(messageIncoming Message) {
 	op.requestGate <- &RequestGateObject{responseMessage: &messageIncoming}
 }
 
-// addConnectedClient adds a new client, ensuring unique instance names.
-func (op *MessageOperator) addConnectedClient(client *ConnectedClient) {
-	op.clientConnectionQueue.Enqueue(func() {
-		for _, existInstance := range op.instances {
-			if client.instanceName == existInstance.instanceName {
-				oldName := client.instanceName
-				client.instanceName = client.instanceName + uuid.NewString()
-				op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindClientRenamed, Instance: client.instanceName, Msg: "Duplicate instance name, renamed", Err: "old=" + oldName})
-			}
-		}
-		op.instances = append(op.instances, client)
-		client.SetOperator(op)
-	})
-
+// connectedInstances, o anki client listesini döner. Liste yerinde
+// değiştirilmediği için kilitsiz gezilebilir.
+func (op *MessageOperator) connectedInstances() []*ConnectedClient {
+	op.instancesMu.RLock()
+	defer op.instancesMu.RUnlock()
+	return op.instances
 }
 
-// removeConnectedClient removes a client by its instance name.
-func (op *MessageOperator) removeConnectedClient(clientId string) {
-	op.clientConnectionQueue.Enqueue(func() {
+// addConnectedClient, CONNECT gönderen client'a adını ve grubunu verip listeye
+// ekler. Ad boşsa UUID üretilir, kullanımdaysa sonuna UUID eklenir. Zaten
+// listede olan client'ın adı ve grubu değişmez.
+func (op *MessageOperator) addConnectedClient(client *ConnectedClient, name, group string) {
+	op.instancesMu.Lock()
+	defer op.instancesMu.Unlock()
 
-		var instances []*ConnectedClient
-		for _, inst := range op.instances {
-			if inst.instanceName != clientId {
-				instances = append(instances, inst)
-			}
+	taken := false
+	for _, instance := range op.instances {
+		if instance == client {
+			return
 		}
-		op.instances = instances
-	})
+		taken = taken || instance.instanceName == name
+	}
+
+	client.setIdentity(name, group)
+	if name != "" && taken {
+		client.instanceName = name + "-" + uuid.NewString()
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindClientRenamed, Instance: client.instanceName, Group: client.instanceGroup, Msg: "Duplicate instance name, renamed", Err: "old=" + name})
+	}
+	op.instances = append(op.instances, client)
+}
+
+// removeConnectedClient, yalnızca verilen client'ı listeden çıkarır.
+func (op *MessageOperator) removeConnectedClient(client *ConnectedClient) {
+	op.instancesMu.Lock()
+	defer op.instancesMu.Unlock()
+
+	instances := make([]*ConnectedClient, 0, len(op.instances))
+	for _, instance := range op.instances {
+		if instance != client {
+			instances = append(instances, instance)
+		}
+	}
+	op.instances = instances
 }
 
 // addEvent queues an event message.
@@ -237,7 +250,7 @@ func (op *MessageOperator) PublishEventMessage(msg Message) {
 	}
 	sentGroups := make(map[string]bool)
 	delivered := false
-	for _, instance := range op.instances {
+	for _, instance := range op.connectedInstances() {
 		if instance == nil {
 			continue
 		}
@@ -271,8 +284,8 @@ func (op *MessageOperator) PublishEventMessage(msg Message) {
 // instance (if connected) first.
 func (op *MessageOperator) retryCandidates(msg Message) []*ConnectedClient {
 	var preferred, others []*ConnectedClient
-	for _, instance := range op.instances {
-		if instance == nil || instance.died || instance.connection == nil ||
+	for _, instance := range op.connectedInstances() {
+		if instance == nil || instance.died.Load() || instance.connection == nil ||
 			instance.instanceGroup != msg.targetInstanceGroupName || !instance.IsListening(msg.targetSubjectName) {
 			continue
 		}

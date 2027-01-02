@@ -22,6 +22,7 @@ const (
 	EnvEnableTLS         = "ENABLE_TLS"
 	EnvMaxConnections    = "MAX_CONNECTIONS"
 	EnvConnectionTimeout = "CONNECTION_TIMEOUT"
+	EnvMaxMessageSize    = "E5_MAX_MESSAGE_SIZE"
 
 	// Server TLS ayarları
 	EnvTLSCertFile          = "TLS_CERT_FILE"

@@ -11,9 +11,9 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/shamaton/msgpack"
 )
 
@@ -86,7 +86,6 @@ type Client struct {
 	listeners     map[string][]Callback
 	instanceID    string
 	instanceGroup string
-	messageSeq    uint64
 }
 
 // NewClient creates a protocol client with sane defaults.
@@ -563,13 +562,8 @@ func writeFull(conn net.Conn, data []byte) error {
 	return nil
 }
 
-func (c *Client) nextMessageID() string {
-	seq := atomic.AddUint64(&c.messageSeq, 1)
-	return fmt.Sprintf("%d_%d", time.Now().UnixNano(), seq)
-}
-
 func (c *Client) generateMessageID() string {
-	return c.nextMessageID()
+	return uuid.NewString()
 }
 
 func (c *Client) stringifyData(data any) string {
