@@ -5,9 +5,11 @@ import (
 	"engine5/internal/common"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net"
+	"os"
 	"sync/atomic"
 	"time"
 )
@@ -18,6 +20,10 @@ func Run() {
 	fmt.Println("Engine5 Alpha - (c) 2026 - Tetakent (H.C.G)")
 
 	port := fmt.Sprintf("%d", cfg.Port)
+	address := net.JoinHostPort(cfg.ListenHost, port)
+	if cfg.ExitWithStdin {
+		go exitWithStdin()
+	}
 
 	// Load security configurations
 	tlsConfig := LoadTLSConfig()
@@ -33,13 +39,13 @@ func Run() {
 		if err != nil {
 			log.Fatalf("Failed to create TLS config: %v", err)
 		}
-		ln, err = tls.Listen("tcp", ":"+port, serverTLSConf)
+		ln, err = tls.Listen("tcp", address, serverTLSConf)
 		if err != nil {
 			log.Fatalf("Failed to listen on TLS: %v", err)
 		}
 		exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindServerStart, Msg: "Engine5 is starting with TLS enabled"})
 	} else {
-		ln, err = net.Listen("tcp", ":"+port)
+		ln, err = net.Listen("tcp", address)
 		if err != nil {
 			log.Fatalf("Failed to listen: %v", err)
 		}
@@ -138,4 +144,11 @@ func handleConnection(conn net.Conn, op *MessageOperator, idleTimeout time.Durat
 	defer close(connCl.done)
 	go connCl.WriterLoop()
 	connCl.ReaderLoop()
+}
+
+// exitWithStdin, broker'ı başlatan program kapandığında onun da kapanmasını
+// sağlar. Başlatan program aniden sonlansa bile stdin'i kapanır.
+func exitWithStdin() {
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
 }

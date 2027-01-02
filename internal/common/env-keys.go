@@ -23,6 +23,8 @@ const (
 	EnvMaxConnections    = "MAX_CONNECTIONS"
 	EnvConnectionTimeout = "CONNECTION_TIMEOUT"
 	EnvMaxMessageSize    = "E5_MAX_MESSAGE_SIZE"
+	EnvListenHost        = "LISTEN_HOST"
+	EnvExitWithStdin     = "EXIT_WITH_STDIN"
 
 	// Server TLS ayarları
 	EnvTLSCertFile          = "TLS_CERT_FILE"

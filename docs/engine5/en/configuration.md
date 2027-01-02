@@ -18,6 +18,8 @@ Boolean settings accept `true/false`, `1/0`, `yes/no`, `on/off` and
 | Variable | Default | Description |
 |---|---|---|
 | `E5_PORT` | `3535` | Broker port |
+| `LISTEN_HOST` | (empty) | Address to listen on. Empty means every network interface; use `127.0.0.1` for this computer only |
+| `EXIT_WITH_STDIN` | `false` | The broker ends when its stdin is closed. For programs that start the broker and want it to end with them |
 | `CONNECTION_TIMEOUT` | `86400` | How long an unused connection stays open, in seconds. Every received or delivered message starts it again. Up to `0.0.21-alpha` it is the total lifetime |
 | `MAX_CONNECTIONS` | `1000` | Maximum simultaneous connections; any beyond that are closed at once. Has no effect up to `0.0.19-alpha` |
 | `E5_MAX_MESSAGE_SIZE` | `16777216` | Largest accepted message in bytes (16 MB). A client exceeding it is disconnected |

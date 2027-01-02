@@ -75,7 +75,7 @@ JSON'dur. `REQUIRE_AUTH=false` ise izinler ve rate limit uygulanmaz.
 | `can_subscribe` | `LISTEN` |
 | `can_request` | `REQUEST` gönderme |
 | `allowed_subjects` | `*`, birebir subject veya sonu `*` ile biten önek |
-| `rate_limit` | Yukarıdaki komutların dakikalık toplamı |
+| `rate_limit` | Yukarıdaki komutların dakikalık toplamı. Negatif değer (`-1`) sınırsızdır. |
 
 - Değişken hiç verilmezse herkes her subject'e erişir, limit dakikada 60'tır.
 - Değişken verilirse listede olmayan instance'lar `default` kaydını kullanır.

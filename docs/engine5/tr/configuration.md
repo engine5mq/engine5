@@ -18,6 +18,8 @@ kabul eder. Tanınmayan değerlerde varsayılan kullanılır.
 | Değişken | Varsayılan | Açıklama |
 |---|---|---|
 | `E5_PORT` | `3535` | Broker portu |
+| `LISTEN_HOST` | (boş) | Dinlenecek adres. Boşsa tüm ağ arayüzleri; yalnızca aynı bilgisayar için `127.0.0.1` |
+| `EXIT_WITH_STDIN` | `false` | Broker, stdin'i kapanınca kapanır. Broker'ı başka bir program başlatıyorsa onunla birlikte sonlanması için |
 | `CONNECTION_TIMEOUT` | `86400` | Kullanılmayan bir bağlantının açık kalacağı süre, saniye. Gelen ya da iletilen her mesajda baştan başlar. `0.0.21-alpha` ve öncesinde toplam ömürdür |
 | `MAX_CONNECTIONS` | `1000` | Aynı anda açık en fazla bağlantı sayısı; aşan bağlantılar hemen kapatılır. `0.0.19-alpha` ve öncesinde etkisizdir |
 | `E5_MAX_MESSAGE_SIZE` | `16777216` | Kabul edilen en büyük mesaj, byte (16 MB). Aşan client'ın bağlantısı kapatılır |

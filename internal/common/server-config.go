@@ -35,7 +35,9 @@ type ServerConfig struct {
 	EnableTLS            bool
 	MaxConnections       int
 	ConnectionTimeoutSec int
-	MaxMessageSize       int // byte
+	MaxMessageSize       int    // byte
+	ListenHost           string // boşsa tüm ağ arayüzleri
+	ExitWithStdin        bool
 	TLS                  ServerTLSSettings
 	Auth                 ServerAuthSettings
 	Exhaust              ServerExhaustSettings
@@ -62,6 +64,8 @@ func ReadServerConfigFromEnv() *ServerConfig {
 		MaxConnections:       EnvIntOr(EnvMaxConnections, 1000),
 		ConnectionTimeoutSec: EnvIntOr(EnvConnectionTimeout, 86400),
 		MaxMessageSize:       EnvIntOr(EnvMaxMessageSize, 16<<20),
+		ListenHost:           os.Getenv(EnvListenHost),
+		ExitWithStdin:        EnvBoolOr(EnvExitWithStdin, false),
 		TLS: ServerTLSSettings{
 			CertFile:    EnvOr(EnvTLSCertFile, "server.crt"),
 			KeyFile:     EnvOr(EnvTLSKeyFile, "server.key"),

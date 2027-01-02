@@ -75,7 +75,7 @@ With `REQUIRE_AUTH=false`, permissions and rate limits are not applied.
 | `can_subscribe` | `LISTEN` |
 | `can_request` | Send `REQUEST` |
 | `allowed_subjects` | `*`, an exact subject, or a prefix ending in `*` |
-| `rate_limit` | Total of the commands above per minute |
+| `rate_limit` | Total of the commands above per minute. A negative value (`-1`) is unlimited. |
 
 - If the variable is not set, everyone can access every subject, at 60 per minute.
 - If it is set, unlisted instances use the `default` entry. Without a `default`,

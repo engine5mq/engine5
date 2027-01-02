@@ -113,7 +113,10 @@ func (connCl *ConnectedClient) BeSureConnection(payload Payload) {
 			// ExpiresAt yok: oturum bağlantı ile biter. Ayrı bir süre, açık
 			// kalan bağlantının isteklerinin reddedilmesine yol açardı.
 		}
-		connCl.authClient.RateLimiter = NewRateLimiter(permissions.RateLimit)
+		connCl.authClient.RateLimiter = nil // negatif değer: sınırsız
+		if permissions.RateLimit >= 0 {
+			connCl.authClient.RateLimiter = NewRateLimiter(permissions.RateLimit)
+		}
 		if connCl.operator != nil && connCl.operator.exhaust != nil {
 			connCl.operator.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindAuthOk, Instance: clientID, Msg: "Client authenticated successfully"})
 		}
