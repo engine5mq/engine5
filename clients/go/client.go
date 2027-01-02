@@ -41,6 +41,7 @@ type Payload struct {
 	InstanceId          string `json:"instanceId"`
 	MessageId           string `json:"messageId"`
 	ResponseOfMessageId string `json:"responseOfMessageId"`
+	IsError             bool   `json:"isError"`
 	ResponseErrorSide   string
 	AuthKey             string `json:"authKey"`
 	Completed           bool   `json:"completed"`
@@ -58,6 +59,8 @@ type Options struct {
 	TLSConfig      *tls.Config
 	ConnectTimeout time.Duration
 	RequestTimeout time.Duration
+	// ReconnectInterval is the pause between the attempts of KeepConnected.
+	ReconnectInterval time.Duration
 }
 
 type connectionState int
@@ -67,6 +70,12 @@ const (
 	stateConnecting
 	stateConnected
 )
+
+// connectAttempt is shared by everyone who waits for the same connection.
+type connectAttempt struct {
+	done chan struct{}
+	err  error // set before done is closed
+}
 
 type responseResult struct {
 	payload Payload
@@ -81,7 +90,8 @@ type Client struct {
 	writeMu       sync.Mutex
 	conn          net.Conn
 	state         connectionState
-	connectWait   chan error
+	attempt       *connectAttempt
+	closed        chan struct{} // closed when the current connection ends
 	pending       map[string]chan responseResult
 	listeners     map[string][]Callback
 	instanceID    string
@@ -102,6 +112,9 @@ func NewClient(opts Options) *Client {
 	}
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = 30 * time.Second
+	}
+	if opts.ReconnectInterval <= 0 {
+		opts.ReconnectInterval = 5 * time.Second
 	}
 
 	return &Client{
@@ -132,10 +145,14 @@ func (c *Client) IsConnected() bool {
 	return c.state == stateConnected
 }
 
+// Connect connects once. Every subject that was listened to before is listened
+// to again, because the server forgets them with the connection.
 func (c *Client) Connect(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.opts.ConnectTimeout)
+	defer cancel()
 
 	c.mu.Lock()
 	switch c.state {
@@ -143,64 +160,134 @@ func (c *Client) Connect(ctx context.Context) error {
 		c.mu.Unlock()
 		return nil
 	case stateConnecting:
-		wait := c.connectWait
+		attempt := c.attempt
 		c.mu.Unlock()
-		return c.waitForConnect(ctx, wait)
+		return attempt.wait(ctx)
 	}
+	attempt := &connectAttempt{done: make(chan struct{})}
+	c.state = stateConnecting
+	c.attempt = attempt
+	c.mu.Unlock()
 
-	addr := net.JoinHostPort(c.opts.Host, strconv.Itoa(c.opts.Port))
-	dialer := &net.Dialer{Timeout: c.opts.ConnectTimeout}
-
-	var (
-		conn net.Conn
-		err  error
-	)
-
-	if c.opts.TLSConfig != nil {
-		tlsCfg := c.opts.TLSConfig.Clone()
-		if tlsCfg.ServerName == "" {
-			tlsCfg.ServerName = c.opts.Host
-		}
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
-	}
+	conn, err := c.dial(ctx)
 	if err != nil {
-		c.mu.Unlock()
+		c.failAttempt(attempt, err)
 		return err
 	}
 
+	c.mu.Lock()
+	if c.attempt != attempt { // closed in the meantime
+		c.mu.Unlock()
+		_ = conn.Close()
+		return attempt.wait(ctx)
+	}
 	c.conn = conn
-	c.state = stateConnecting
-	c.connectWait = make(chan error, 1)
-	wait := c.connectWait
+	c.closed = make(chan struct{})
 	c.mu.Unlock()
 
 	go c.readLoop(conn)
 
-	connectCtx := ctx
-	if _, hasDeadline := connectCtx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		connectCtx, cancel = context.WithTimeout(connectCtx, c.opts.ConnectTimeout)
-		defer cancel()
-	}
-
-	if err := c.writePayload(connectCtx, Payload{
+	err = c.writePayload(ctx, Payload{
 		Command:       CtConnect,
 		InstanceId:    c.opts.InstanceID,
 		InstanceGroup: c.opts.InstanceGroup,
 		AuthKey:       c.opts.AuthKey,
-	}); err != nil {
-		c.failConnection(err)
-		return err
+	})
+	if err == nil {
+		err = attempt.wait(ctx)
 	}
-
-	if err := c.waitForConnect(connectCtx, wait); err != nil {
-		c.failConnection(err)
-		return err
+	if err == nil {
+		err = c.listenAgain(ctx)
 	}
+	if err != nil {
+		c.failConnection(conn, err)
+	}
+	return err
+}
 
+// KeepConnected connects and connects again whenever the connection ends,
+// until ctx is done. The server itself ends every connection after
+// CONNECTION_TIMEOUT, a day by default, so a long running listener needs this.
+// onChange is optional and gets nil after every successful connection and the
+// reason after every failed attempt.
+func (c *Client) KeepConnected(ctx context.Context, onChange func(error)) {
+	for ctx.Err() == nil {
+		err := c.Connect(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+		if onChange != nil {
+			onChange(err)
+		}
+		if err == nil {
+			c.mu.Lock()
+			closed := c.closed
+			c.mu.Unlock()
+			select {
+			case <-closed:
+				continue
+			case <-ctx.Done():
+			}
+			break
+		}
+		select {
+		case <-time.After(c.opts.ReconnectInterval):
+		case <-ctx.Done():
+		}
+	}
+	_ = c.Close()
+}
+
+func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	addr := net.JoinHostPort(c.opts.Host, strconv.Itoa(c.opts.Port))
+	if c.opts.TLSConfig == nil {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}
+	tlsCfg := c.opts.TLSConfig.Clone()
+	if tlsCfg.ServerName == "" {
+		tlsCfg.ServerName = c.opts.Host
+	}
+	return (&tls.Dialer{Config: tlsCfg}).DialContext(ctx, "tcp", addr)
+}
+
+func (c *Client) listenAgain(ctx context.Context) error {
+	c.mu.Lock()
+	subjects := make([]string, 0, len(c.listeners))
+	for subject := range c.listeners {
+		subjects = append(subjects, subject)
+	}
+	c.mu.Unlock()
+	for _, subject := range subjects {
+		if err := c.writeListen(ctx, subject); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (c *Client) writeListen(ctx context.Context, subject string) error {
+	return c.writePayload(ctx, Payload{
+		Command:   CtListen,
+		Subject:   subject,
+		MessageId: c.generateMessageID(),
+	})
+}
+
+func (a *connectAttempt) wait(ctx context.Context) error {
+	select {
+	case <-a.done:
+		return a.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Handle registers a callback without connecting. The subject is listened to
+// from the next connection on.
+func (c *Client) Handle(subject string, callback Callback) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.listeners[subject] = append(c.listeners[subject], callback)
 }
 
 func (c *Client) Listen(ctx context.Context, subject string, callback Callback) error {
@@ -211,19 +298,13 @@ func (c *Client) Listen(ctx context.Context, subject string, callback Callback) 
 		return errors.New("callback cannot be nil")
 	}
 
-	c.mu.Lock()
-	c.listeners[subject] = append(c.listeners[subject], callback)
-	c.mu.Unlock()
+	c.Handle(subject, callback)
 
 	if err := c.ensureConnected(ctx); err != nil {
 		return err
 	}
 
-	return c.writePayload(ctx, Payload{
-		Command:   CtListen,
-		Subject:   subject,
-		MessageId: c.generateMessageID(),
-	})
+	return c.writeListen(ctx, subject)
 }
 
 func (c *Client) SendEvent(ctx context.Context, subject string, data any) error {
@@ -283,6 +364,9 @@ func (c *Client) Request(ctx context.Context, subject string, data any) (any, er
 		if result.err != nil {
 			return nil, result.err
 		}
+		if result.payload.IsError {
+			return nil, errors.New(result.payload.Content)
+		}
 		decoded, err := c.decodeContent(result.payload.Content)
 		if err != nil {
 			return nil, err
@@ -312,18 +396,16 @@ func (c *Client) RequestInto(ctx context.Context, subject string, data any, out 
 
 func (c *Client) Close() error {
 	c.mu.Lock()
-	if c.state == stateClosed {
-		c.mu.Unlock()
-		return nil
-	}
 	conn := c.conn
+	attempt := c.attempt
 	c.mu.Unlock()
 
 	if conn != nil {
 		_ = c.writePayload(context.Background(), Payload{Command: CtClose})
+		c.failConnection(conn, io.EOF)
+	} else if attempt != nil {
+		c.failAttempt(attempt, io.EOF)
 	}
-
-	c.failConnection(io.EOF)
 	return nil
 }
 
@@ -331,47 +413,31 @@ func (c *Client) ensureConnected(ctx context.Context) error {
 	return c.Connect(ctx)
 }
 
-func (c *Client) waitForConnect(ctx context.Context, wait chan error) error {
-	if wait == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	select {
-	case err := <-wait:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 func (c *Client) readLoop(conn net.Conn) {
 	for {
 		var length uint32
 		if err := binary.Read(conn, binary.BigEndian, &length); err != nil {
-			c.failConnection(err)
+			c.failConnection(conn, err)
 			return
 		}
 
 		data := make([]byte, length)
 		if _, err := io.ReadFull(conn, data); err != nil {
-			c.failConnection(err)
+			c.failConnection(conn, err)
 			return
 		}
 
 		var payload Payload
 		if err := msgpack.Unmarshal(data, &payload); err != nil {
-			c.failConnection(fmt.Errorf("msgpack decode failed: %w", err))
+			c.failConnection(conn, fmt.Errorf("msgpack decode failed: %w", err))
 			return
 		}
 
-		c.handleIncoming(payload)
+		c.handleIncoming(conn, payload)
 	}
 }
 
-func (c *Client) handleIncoming(payload Payload) {
+func (c *Client) handleIncoming(conn net.Conn, payload Payload) {
 	switch payload.Command {
 	case CtConnectSuccess:
 		c.mu.Lock()
@@ -380,21 +446,18 @@ func (c *Client) handleIncoming(payload Payload) {
 			c.instanceGroup = payload.InstanceGroup
 		}
 		c.state = stateConnected
-		wait := c.connectWait
-		c.connectWait = nil
+		attempt := c.attempt
+		c.attempt = nil
 		c.mu.Unlock()
-		if wait != nil {
-			select {
-			case wait <- nil:
-			default:
-			}
+		if attempt != nil {
+			close(attempt.done)
 		}
 
 	case CtConnectError:
 		if payload.Content == "" {
 			payload.Content = "connection rejected"
 		}
-		c.failConnection(errors.New(payload.Content))
+		c.failConnection(conn, errors.New(payload.Content))
 
 	case CtEvent:
 		c.dispatchEvent(payload)
@@ -409,7 +472,7 @@ func (c *Client) handleIncoming(payload Payload) {
 		c.rejectRequest(payload)
 
 	case CtClose:
-		c.failConnection(io.EOF)
+		c.failConnection(conn, io.EOF)
 	}
 }
 
@@ -488,33 +551,27 @@ func (c *Client) removePending(id string) {
 	c.mu.Unlock()
 }
 
-func (c *Client) failConnection(err error) {
-	if err == nil {
-		err = io.EOF
-	}
-
+// failConnection ends the given connection. It does nothing when that is no
+// longer the current one, so a late error cannot end its successor.
+func (c *Client) failConnection(conn net.Conn, err error) {
 	c.mu.Lock()
-	if c.state == stateClosed && c.conn == nil && c.connectWait == nil {
+	if conn == nil || c.conn != conn {
 		c.mu.Unlock()
 		return
 	}
-	conn := c.conn
 	c.conn = nil
 	c.state = stateClosed
-	connectWait := c.connectWait
-	c.connectWait = nil
+	close(c.closed)
+	attempt := c.attempt
+	c.attempt = nil
 	pending := c.pending
 	c.pending = make(map[string]chan responseResult)
 	c.mu.Unlock()
 
-	if conn != nil {
-		_ = conn.Close()
-	}
-	if connectWait != nil {
-		select {
-		case connectWait <- err:
-		default:
-		}
+	_ = conn.Close()
+	if attempt != nil {
+		attempt.err = err
+		close(attempt.done)
 	}
 	for _, ch := range pending {
 		select {
@@ -522,6 +579,19 @@ func (c *Client) failConnection(err error) {
 		default:
 		}
 	}
+}
+
+// failAttempt ends an attempt that has no connection yet.
+func (c *Client) failAttempt(attempt *connectAttempt, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.attempt != attempt || c.conn != nil {
+		return
+	}
+	c.attempt = nil
+	c.state = stateClosed
+	attempt.err = err
+	close(attempt.done)
 }
 
 func (c *Client) writePayload(ctx context.Context, payload Payload) error {
