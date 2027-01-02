@@ -91,7 +91,7 @@ USER engine5user
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["/engine5", "--health-check"] || exit 1
+    CMD ["/engine5", "--health-check"]
 
 # Document ports - change as needed
 EXPOSE 3535

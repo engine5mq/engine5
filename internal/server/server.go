@@ -3,10 +3,12 @@ package server
 import (
 	"crypto/tls"
 	"engine5/internal/common"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,77 +64,64 @@ func Run() {
 		ongoingRequests:               make(map[string]*OngoingRequest),
 		requestGate:                   make(chan *RequestGateObject, 100),
 		instanceGroupSelectionIndexes: make(map[string]*InstanceGroupIndexSelection),
-		clientConnectionQueue:         NewTaskQueue(1),
 		authConfig:                    authConfig,
-		haveNewRequests:               make(chan struct{}, 1),
+		maxMessageSize:                cfg.MaxMessageSize,
 		exhaust:                       exhaust,
 	}
 
 	go mainOperator.LoopMessages()
 	go mainOperator.LoopRequests()
 
-	// Connection timeout and limits
-	maxConnections := cfg.MaxConnections
-	connectionTimeout := time.Duration(cfg.ConnectionTimeoutSec) * time.Second
-	activeConnections := 0
-	activeConnectionsMutex := make(chan struct {
-		isIncreasing bool
-	}, 1)
+	serve(ln, &mainOperator, cfg.MaxConnections, time.Duration(cfg.ConnectionTimeoutSec)*time.Second)
+}
 
-	go func() {
-		select {
-		case isIncreasing := <-activeConnectionsMutex:
-			if isIncreasing.isIncreasing {
-				activeConnections++
-			} else {
-				activeConnections--
-			}
-		default:
-			// No update, just continue
-		}
-	}()
+// serve, bağlantıları kabul eder ve aynı anda açık olanları maxConnections ile
+// sınırlar. Listener kapatılınca döner.
+func serve(ln net.Listener, op *MessageOperator, maxConnections int, connectionTimeout time.Duration) {
+	var activeConnections atomic.Int64
 
 	for {
 		conn, err := ln.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
 		if err != nil {
-			exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindServerError, Msg: "Connection accept error", Err: err.Error()})
+			op.exhaust.Emit(ExhaustEvent{Level: slog.LevelError, Kind: KindServerError, Msg: "Connection accept error", Err: err.Error()})
 			continue
 		}
 
 		// Check connection limits
-		if activeConnections >= maxConnections {
-			exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindServerError, Msg: "Maximum connections reached, rejecting new connection"})
+		if activeConnections.Load() >= int64(maxConnections) {
+			op.exhaust.Emit(ExhaustEvent{Level: slog.LevelWarn, Kind: KindServerError, Msg: "Maximum connections reached, rejecting new connection"})
 			conn.Close()
 			continue
 		}
 
-		// Set connection timeout
+		// Kullanılmazsa bağlantının kapanacağı süre; her mesajda baştan başlar.
 		conn.SetDeadline(time.Now().Add(connectionTimeout))
 
-		exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientConnecting, Remote: conn.RemoteAddr().String(), Msg: "Incoming connection"})
+		op.exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientConnecting, Remote: conn.RemoteAddr().String(), Msg: "Incoming connection"})
+		activeConnections.Add(1)
 		go func() {
-			activeConnectionsMutex <- struct{ isIncreasing bool }{isIncreasing: true}
-		}()
-
-		go func() {
-			defer func() {
-				activeConnectionsMutex <- struct{ isIncreasing bool }{isIncreasing: false}
-			}()
-			handleConnection(conn, &mainOperator)
+			defer activeConnections.Add(-1)
+			handleConnection(conn, op, connectionTimeout)
 		}()
 	}
 }
 
-func handleConnection(conn net.Conn, op *MessageOperator) {
-	var connCl = ConnectedClient{
-		died:       true,
-		writeQueue: make(chan []byte, 100),
-		authClient: nil, // Sonradan atanacak
+// handleConnection, bağlantı bitene kadar bloklanır ve soketi kapatır.
+func handleConnection(conn net.Conn, op *MessageOperator, idleTimeout time.Duration) {
+	connCl := &ConnectedClient{
+		writeQueue:  make(chan []byte, 100),
+		done:        make(chan struct{}),
+		authClient:  nil, // Sonradan atanacak
+		idleTimeout: idleTimeout,
 	}
+	connCl.died.Store(true) // CONNECT tamamlanınca false olur
 
 	// Create authenticated wrapper
 	authClient := &AuthenticatedClient{
-		ConnectedClient: &connCl,
+		ConnectedClient: connCl,
 		IsAuth:          false,
 	}
 
@@ -143,8 +132,10 @@ func handleConnection(conn net.Conn, op *MessageOperator) {
 	connCl.authClient = authClient
 	connCl.SetConnection(conn)
 	connCl.SetOperator(op)
-	op.addConnectedClient(&connCl)
 
-	go connCl.ReaderLoop()
+	// Die, CONNECT tamamlanmamışsa soketi kapatmaz; burada her durumda kapatılır.
+	defer conn.Close()
+	defer close(connCl.done)
 	go connCl.WriterLoop()
+	connCl.ReaderLoop()
 }

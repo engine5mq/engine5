@@ -14,7 +14,6 @@ import (
 type AuthConfig struct {
 	AuthSecret     []byte
 	RequireAuth    bool
-	TokenExpiry    time.Duration
 	AllowedClients map[string]ClientPermissions
 }
 
@@ -78,9 +77,12 @@ func (connCl *ConnectedClient) AuthorizePayload(pl Payload) error {
 	return connCl.authClient.EnsureAuthorized(action, pl.Subject)
 }
 
-// RateLimiter implements simple rate limiting
+// RateLimiter, son timeWindow içinde en fazla limit kadar isteğe izin verir.
+// Yalnızca client'ın okuma goroutine'inden kullanılır.
 type RateLimiter struct {
-	requests   []time.Time
+	start      time.Time
+	accepted   []time.Duration // kabul zamanları, start'a göre ve sıralı
+	head       int             // pencere içindeki ilk kayıt
 	limit      int
 	timeWindow time.Duration
 }
@@ -88,7 +90,7 @@ type RateLimiter struct {
 // NewRateLimiter creates a new rate limiter
 func NewRateLimiter(limit int) *RateLimiter {
 	return &RateLimiter{
-		requests:   make([]time.Time, 0),
+		start:      time.Now(),
 		limit:      limit,
 		timeWindow: time.Minute,
 	}
@@ -96,24 +98,22 @@ func NewRateLimiter(limit int) *RateLimiter {
 
 // Allow checks if request is allowed
 func (rl *RateLimiter) Allow() bool {
-	now := time.Now()
+	return rl.allowAt(time.Since(rl.start))
+}
 
-	// Remove old requests outside the time window
-	validRequests := make([]time.Time, 0)
-	for _, reqTime := range rl.requests {
-		if now.Sub(reqTime) < rl.timeWindow {
-			validRequests = append(validRequests, reqTime)
-		}
+func (rl *RateLimiter) allowAt(now time.Duration) bool {
+	for rl.head < len(rl.accepted) && now-rl.accepted[rl.head] >= rl.timeWindow {
+		rl.head++
 	}
-	rl.requests = validRequests
-
-	// Check if we're under the limit
-	if len(rl.requests) >= rl.limit {
+	if len(rl.accepted)-rl.head >= rl.limit {
 		return false
 	}
-
-	// Add current request
-	rl.requests = append(rl.requests, now)
+	// Dizi dolduysa ve en az yarısı eskidiyse yeni yer ayırmak yerine başa kaydır.
+	if len(rl.accepted) == cap(rl.accepted) && rl.head > 0 && rl.head >= len(rl.accepted)/2 {
+		n := copy(rl.accepted, rl.accepted[rl.head:])
+		rl.accepted, rl.head = rl.accepted[:n], 0
+	}
+	rl.accepted = append(rl.accepted, now)
 	return true
 }
 
@@ -129,7 +129,6 @@ func LoadAuthConfig() *AuthConfig {
 	config := &AuthConfig{
 		AuthSecret:     []byte(secret),
 		RequireAuth:    serverCfg.Auth.RequireAuth,
-		TokenExpiry:    time.Hour * 24, // 24 hours default
 		AllowedClients: make(map[string]ClientPermissions),
 	}
 
