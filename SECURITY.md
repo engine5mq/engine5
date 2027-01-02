@@ -89,7 +89,7 @@ AUTH_SECRET=your-super-secret-key-change-this-immediately
 
 # Connection Limits
 MAX_CONNECTIONS=1000
-CONNECTION_TIMEOUT=86400  # saniye (24 saat)
+CONNECTION_TIMEOUT=86400  # saniye (24 saat); kullanılmayan bağlantı bu sürede kapanır, her mesajda süre baştan başlar
 
 # Client Permissions (JSON format)
 CLIENT_PERMISSIONS={"default":{"can_publish":true,"can_subscribe":true,"can_request":true,"allowed_subjects":["*"],"rate_limit":60}}

@@ -106,7 +106,7 @@ func Run() {
 			continue
 		}
 
-		// Set connection timeout
+		// Kullanılmazsa bağlantının kapanacağı süre; her mesajda baştan başlar.
 		conn.SetDeadline(time.Now().Add(connectionTimeout))
 
 		exhaust.Emit(ExhaustEvent{Level: slog.LevelInfo, Kind: KindClientConnecting, Remote: conn.RemoteAddr().String(), Msg: "Incoming connection"})
@@ -118,16 +118,17 @@ func Run() {
 			defer func() {
 				activeConnectionsMutex <- struct{ isIncreasing bool }{isIncreasing: false}
 			}()
-			handleConnection(conn, &mainOperator)
+			handleConnection(conn, &mainOperator, connectionTimeout)
 		}()
 	}
 }
 
-func handleConnection(conn net.Conn, op *MessageOperator) {
+func handleConnection(conn net.Conn, op *MessageOperator, idleTimeout time.Duration) {
 	var connCl = ConnectedClient{
-		died:       true,
-		writeQueue: make(chan []byte, 100),
-		authClient: nil, // Sonradan atanacak
+		died:        true,
+		writeQueue:  make(chan []byte, 100),
+		authClient:  nil, // Sonradan atanacak
+		idleTimeout: idleTimeout,
 	}
 
 	// Create authenticated wrapper

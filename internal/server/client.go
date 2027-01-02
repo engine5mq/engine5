@@ -21,6 +21,16 @@ type ConnectedClient struct {
 	writeQueue        chan []byte
 	instanceGroup     string
 	authClient        *AuthenticatedClient
+	// idleTimeout, kullanılmayan bağlantının ne kadar açık kalacağıdır. 0 ise süre uzatılmaz.
+	idleTimeout time.Duration
+}
+
+// extendDeadline, bağlantı kullanıldıkça süresini baştan başlatır. Henüz kabul
+// edilmemiş (CONNECT'i geçmemiş) bağlantıların süresi uzamaz.
+func (connCl *ConnectedClient) extendDeadline() {
+	if connCl.idleTimeout > 0 && !connCl.died {
+		connCl.connection.SetDeadline(time.Now().Add(connCl.idleTimeout))
+	}
 }
 
 func (connCl *ConnectedClient) SetOperator(operator *MessageOperator) {
@@ -79,13 +89,13 @@ func (connCl *ConnectedClient) BeSureConnection(payload Payload) {
 		}
 
 		// Set up authenticated client
-		now := time.Now()
 		connCl.authClient.IsAuth = true
 		connCl.authClient.Token = &AuthToken{
 			ClientID:    clientID,
 			Permissions: permissions,
-			IssuedAt:    now,
-			ExpiresAt:   now.Add(connCl.operator.authConfig.TokenExpiry),
+			IssuedAt:    time.Now(),
+			// ExpiresAt yok: oturum bağlantı ile biter. Ayrı bir süre, açık
+			// kalan bağlantının isteklerinin reddedilmesine yol açardı.
 		}
 		connCl.authClient.RateLimiter = NewRateLimiter(permissions.RateLimit)
 		if connCl.operator != nil && connCl.operator.exhaust != nil {
@@ -196,6 +206,8 @@ func (connCl *ConnectedClient) WriterLoop() {
 	for {
 		for v := range connCl.writeQueue {
 			// Length-prefix zaten toMsgPak() içinde eklendi
+			// Sadece dinleyen clientlar için: event teslimi de kullanımdır.
+			connCl.extendDeadline()
 			connCl.connection.Write(v)
 			ct++
 			// println("Write count: (" + connCl.instanceName + ") " + strconv.Itoa(ct))
@@ -293,6 +305,7 @@ func (connCl *ConnectedClient) ReaderLoop() {
 			if connCl.died {
 				break
 			}
+			connCl.extendDeadline()
 		}
 	}
 }

@@ -14,7 +14,6 @@ import (
 type AuthConfig struct {
 	AuthSecret     []byte
 	RequireAuth    bool
-	TokenExpiry    time.Duration
 	AllowedClients map[string]ClientPermissions
 }
 
@@ -129,7 +128,6 @@ func LoadAuthConfig() *AuthConfig {
 	config := &AuthConfig{
 		AuthSecret:     []byte(secret),
 		RequireAuth:    serverCfg.Auth.RequireAuth,
-		TokenExpiry:    time.Hour * 24, // 24 hours default
 		AllowedClients: make(map[string]ClientPermissions),
 	}
 
